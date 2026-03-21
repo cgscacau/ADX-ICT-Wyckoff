@@ -202,6 +202,46 @@ def optimize_exhaustive(df: pd.DataFrame,
         "total_combinations": len(combinations)
     }
 
+def optimize_exhaustive_wyckoff(df: pd.DataFrame, params_to_opt: List[str], current_params: Dict[str, Any], max_limits: Dict[str, Any]) -> Dict[str, Any]:
+    """Otimização exaustiva para Wyckoff."""
+    ranges = {}
+    ranges["lookback"] = range(10, int(max_limits.get("lookback", 40)) + 1, 10) if "lookback" in params_to_opt else [current_params["lookback"]]
+    ranges["climatic_std"] = np.arange(1.5, float(max_limits.get("climatic_std", 4.0)) + 0.1, 0.5) if "climatic_std" in params_to_opt else [current_params["climatic_std"]]
+    ranges["sl_atr"] = np.arange(1.0, float(max_limits.get("sl_atr", 5.0)) + 0.1, 1.0) if "sl_atr" in params_to_opt else [current_params["sl_atr"]]
+    ranges["tp_atr"] = np.arange(2.0, float(max_limits.get("tp_atr", 8.0)) + 0.1, 1.5) if "tp_atr" in params_to_opt else [current_params["tp_atr"]]
+
+    keys = list(ranges.keys())
+    combinations = list(itertools.product(*[ranges[k] for k in keys]))
+    best_res, best_config = {"pnl": -9999}, {}
+
+    for combo in combinations:
+        c = dict(zip(keys, combo))
+        res = run_wyckoff_backtest(df, lookback=int(c['lookback']), climatic_std=float(c['climatic_std']), sl_atr=float(c['sl_atr']), tp_atr=float(c['tp_atr']))
+        if res['pnl'] > best_res['pnl']:
+            best_res, best_config = res, c
+    
+    return {"best_params": best_config, "metrics": best_res, "total_combinations": len(combinations)}
+
+def optimize_exhaustive_ict(df: pd.DataFrame, params_to_opt: List[str], current_params: Dict[str, Any], max_limits: Dict[str, Any]) -> Dict[str, Any]:
+    """Otimização exaustiva para ICT."""
+    ranges = {}
+    ranges["lookback"] = range(3, int(max_limits.get("lookback", 20)) + 1, 3) if "lookback" in params_to_opt else [current_params["lookback"]]
+    ranges["tolerance"] = [0.002, 0.005, 0.01, 0.015] if "tolerance" in params_to_opt else [current_params["tolerance"]]
+    ranges["sl_atr"] = np.arange(1.0, float(max_limits.get("sl_atr", 5.0)) + 0.1, 1.0) if "sl_atr" in params_to_opt else [current_params["sl_atr"]]
+    ranges["tp_atr"] = np.arange(2.0, float(max_limits.get("tp_atr", 8.0)) + 0.1, 1.5) if "tp_atr" in params_to_opt else [current_params["tp_atr"]]
+
+    keys = list(ranges.keys())
+    combinations = list(itertools.product(*[ranges[k] for k in keys]))
+    best_res, best_config = {"pnl": -9999}, {}
+
+    for combo in combinations:
+        c = dict(zip(keys, combo))
+        res = run_ict_backtest(df, lookback=int(c['lookback']), tolerance=float(c['tolerance']), sl_atr=float(c['sl_atr']), tp_atr=float(c['tp_atr']))
+        if res['pnl'] > best_res['pnl']:
+            best_res, best_config = res, c
+            
+    return {"best_params": best_config, "metrics": best_res, "total_combinations": len(combinations)}
+
 def detect_wyckoff_signals(df: pd.DataFrame, lookback: int = 20, climatic_std: float = 2.5) -> pd.DataFrame:
     """Implementa lógica de Wyckoff: Volume Climático, Esforço vs Resultado e Spring/Upthrust."""
     df = df.copy()

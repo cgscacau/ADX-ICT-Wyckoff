@@ -380,23 +380,37 @@ with tab_wyckoff:
             st.warning("Nenhum trade gerado. Reduza o Lookback ou a Sensibilidade na sidebar.")
 
     # Otimizador Wyckoff
-    with st.expander("🚀 Otimizar Parâmetros Wyckoff"):
+    with st.expander("🚀 Otimizador de Parâmetros Wyckoff"):
+        st.write("Selecione quais parâmetros você deseja otimizar e defina os limites.")
+        wc1, wc2 = st.columns(2)
+        wyckoff_opt_params = wc1.multiselect("Parâmetros para Otimizar", 
+            options=["lookback", "climatic_std", "sl_atr", "tp_atr"], 
+            default=["lookback", "climatic_std"], key="opt_w_p")
+        
+        w_max_limits = {}
+        with wc2:
+            if "lookback" in wyckoff_opt_params: w_max_limits["lookback"] = st.number_input("Lookback Máx", 10, 100, 40, key="mx_w_lb")
+            if "climatic_std" in wyckoff_opt_params: w_max_limits["climatic_std"] = st.number_input("Std Máx", 1.0, 5.0, 4.0, key="mx_w_std")
+            if "sl_atr" in wyckoff_opt_params: w_max_limits["sl_atr"] = st.number_input("Stop ATR Máx", 1.0, 5.0, 3.0, key="mx_w_sl")
+            if "tp_atr" in wyckoff_opt_params: w_max_limits["tp_atr"] = st.number_input("Gain ATR Máx", 1.0, 10.0, 6.0, key="mx_w_tp")
+
         if st.button("🚀 Iniciar Otimização Wyckoff"):
-            with st.spinner("Testando combinações..."):
-                res_list = []
-                for look in [10, 15, 20, 30, 40]:
-                    for std in [1.5, 2.0, 2.5, 3.0, 3.5]:
-                        r = ie.run_wyckoff_backtest(df, lookback=look, climatic_std=std, sl_atr=sl_atr, tp_atr=tp_atr)
-                        res_list.append({"lookback": look, "climatic_std": std, "pnl": r['pnl'], "win_rate": r['win_rate'], "trades": r['trades_count']})
-                best_w = sorted(res_list, key=lambda x: x['pnl'], reverse=True)[0]
-                st.session_state.opt_results_wyckoff = best_w
-                st.success("✅ Otimização concluída!")
+            with st.spinner("Processando combinações..."):
+                w_current = {"lookback": int(wyckoff_lookback), "climatic_std": wyckoff_std, "sl_atr": sl_atr, "tp_atr": tp_atr}
+                st.session_state.opt_results_wyckoff = ie.optimize_exhaustive_wyckoff(df, wyckoff_opt_params, w_current, w_max_limits)
+                st.success(f"✅ Otimização finalizada! Testadas {st.session_state.opt_results_wyckoff['total_combinations']} combinações.")
+        
         if st.session_state.opt_results_wyckoff:
-            b = st.session_state.opt_results_wyckoff
-            bw1,bw2,bw3,bw4,bw5 = st.columns(5)
-            bw1.metric("Lookback*", b['lookback']); bw2.metric("Std*", b['climatic_std'])
-            bw3.metric("PnL", f"{b['pnl']:.2f}%"); bw4.metric("Win Rate", f"{b['win_rate']:.1f}%"); bw5.metric("Trades", b['trades'])
-            st.info("*Aplique os valores acima nos controles da Sidebar para usar a configuração otimizada.")
+            opt_w = st.session_state.opt_results_wyckoff
+            st.markdown("### 🏆 Melhor Configuração Wyckoff")
+            rcw = st.columns(len(opt_w['best_params']))
+            for i, (k, v) in enumerate(opt_w['best_params'].items()):
+                rcw[i].metric(k.replace('_',' ').title(), f"{v:.1f}" if isinstance(v,float) else v)
+            p1,p2,p3 = st.columns(3)
+            p1.metric("PnL", f"{opt_w['metrics']['pnl']:.2f}%")
+            p2.metric("Win Rate", f"{opt_w['metrics']['win_rate']:.1f}%")
+            p3.metric("Trades", opt_w['metrics']['trades_count'])
+            st.info("*Aplique os valores acima na Sidebar.")
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TAB 3 — ICT / SMART MONEY
@@ -516,23 +530,38 @@ with tab_ict:
             st.warning("Nenhum trade gerado. Reduza o Lookback ou Tolerância na sidebar.")
 
     # Otimizador ICT
-    with st.expander("🚀 Otimizar Parâmetros ICT"):
+    with st.expander("🚀 Otimizador de Parâmetros ICT"):
+        st.write("Selecione quais parâmetros você deseja otimizar e defina os limites.")
+        ic1, ic2 = st.columns(2)
+        ict_opt_params = ic1.multiselect("Parâmetros para Otimizar", 
+            options=["lookback", "tolerance", "sl_atr", "tp_atr"], 
+            default=["lookback", "tolerance"], key="opt_i_p")
+        
+        i_max_limits = {}
+        with ic2:
+            if "lookback" in ict_opt_params: i_max_limits["lookback"] = st.number_input("Lookback Máx", 5, 50, 20, key="mx_i_lb")
+            if "tolerance" in ict_opt_params: st.info("Tolerância será testada fixamente entre 0.2% e 1.5%")
+            if "sl_atr" in ict_opt_params: i_max_limits["sl_atr"] = st.number_input("Stop ATR Máx", 1.0, 5.0, 3.0, key="mx_i_sl")
+            if "tp_atr" in ict_opt_params: i_max_limits["tp_atr"] = st.number_input("Gain ATR Máx", 1.0, 10.0, 6.0, key="mx_i_tp")
+
         if st.button("🚀 Iniciar Otimização ICT"):
-            with st.spinner("Testando combinações ICT..."):
-                res_list = []
-                for look in [3, 5, 8, 10, 15]:
-                    for tol in [0.002, 0.005, 0.008, 0.01, 0.015]:
-                        r = ie.run_ict_backtest(df, lookback=look, tolerance=tol, sl_atr=sl_atr, tp_atr=tp_atr)
-                        res_list.append({"lookback": look, "tolerance_pct": tol*100, "pnl": r['pnl'], "win_rate": r['win_rate'], "trades": r['trades_count']})
-                best_i = sorted(res_list, key=lambda x: x['pnl'], reverse=True)[0]
-                st.session_state.opt_results_ict = best_i
-                st.success("✅ Otimização ICT concluída!")
+            with st.spinner("Processando combinações..."):
+                i_current = {"lookback": int(ict_lookback), "tolerance": ict_tolerance, "sl_atr": sl_atr, "tp_atr": tp_atr}
+                st.session_state.opt_results_ict = ie.optimize_exhaustive_ict(df, ict_opt_params, i_current, i_max_limits)
+                st.success(f"✅ Otimização finalizada! Testadas {st.session_state.opt_results_ict['total_combinations']} combinações.")
+        
         if st.session_state.opt_results_ict:
-            b = st.session_state.opt_results_ict
-            bi1,bi2,bi3,bi4,bi5 = st.columns(5)
-            bi1.metric("Lookback*", b['lookback']); bi2.metric("Tolerância*%", f"{b['tolerance_pct']:.2f}")
-            bi3.metric("PnL", f"{b['pnl']:.2f}%"); bi4.metric("Win Rate", f"{b['win_rate']:.1f}%"); bi5.metric("Trades", b['trades'])
-            st.info("*Aplique os valores acima nos controles da Sidebar para usar a configuração otimizada.")
+            opt_i = st.session_state.opt_results_ict
+            st.markdown("### 🏆 Melhor Configuração ICT")
+            rci = st.columns(len(opt_i['best_params']))
+            for i, (k, v) in enumerate(opt_i['best_params'].items()):
+                val_str = f"{v*100:.2f}%" if k == "tolerance" else f"{v:.1f}" if isinstance(v,float) else v
+                rci[i].metric(k.replace('_',' ').title(), val_str)
+            p1,p2,p3 = st.columns(3)
+            p1.metric("PnL", f"{opt_i['metrics']['pnl']:.2f}%")
+            p2.metric("Win Rate", f"{opt_i['metrics']['win_rate']:.1f}%")
+            p3.metric("Trades", opt_i['metrics']['trades_count'])
+            st.info("*Aplique os valores acima na Sidebar.")
 
 # ── REPLAY LOOP ────────────────────────────────────────────────────────────────
 if st.session_state.replay_active and st.session_state.replay_idx < len(df_raw):
