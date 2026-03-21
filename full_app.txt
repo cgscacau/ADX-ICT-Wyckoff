@@ -1,0 +1,424 @@
+﻿import streamlit as st
+import pandas as pd
+import numpy as np
+import yfinance as yf
+import datetime
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+import indicators_engine as ie
+import time
+
+# ConfiguraÃ§Ã£o da PÃ¡gina
+st.set_page_config(page_title="ADX Trend Master", layout="wide", page_icon="ðŸ“Š")
+
+# Estilo Premium
+st.markdown("""
+<style>
+    .stApp { background-color: #0e1117; }
+    .metric-card {
+        background: #161b22;
+        padding: 20px;
+        border-radius: 12px;
+        border: 1px solid #30363d;
+        text-align: center;
+    }
+    .signal-buy { color: #00cc96; font-weight: bold; font-size: 1.5em; }
+    .signal-sell { color: #ff4b4b; font-weight: bold; font-size: 1.5em; }
+    .signal-none { color: #8b949e; font-weight: bold; font-size: 1.5em; }
+</style>
+""", unsafe_allow_html=True)
+
+# Cache de dados
+@st.cache_data(ttl=600)
+def fetch_data(ticker, days=365):
+    try:
+        end = datetime.datetime.now()
+        start = end - datetime.timedelta(days=days)
+        df = yf.download(ticker, start=start, end=end, interval="1d", progress=False, auto_adjust=True)
+        if df is None or df.empty: return None
+        return df
+    except Exception:
+        return None
+        
+# --- INICIALIZAÃ‡ÃƒO DE ESTADO (REPLAY) ---
+if 'replay_active' not in st.session_state: st.session_state.replay_active = False
+if 'replay_idx' not in st.session_state: st.session_state.replay_idx = 0
+if 'replay_speed' not in st.session_state: st.session_state.replay_speed = 0.5
+if 'opt_results' not in st.session_state: st.session_state.opt_results = None
+
+# --- SIDEBAR ---
+with st.sidebar:
+    st.title("âš™ï¸ ConfiguraÃ§Ãµes")
+    
+    selected_asset = st.selectbox("Escolha o Ativo", 
+                                options=["PETR4", "VALE3", "ITUB4", "AAPL", "MSFT", "BTC-USD", "ETH-USD"],
+                                index=0)
+    
+    custom_ticker = st.text_input("Ou digite o Ticker", placeholder="Ex: MGLU3")
+    raw_ticker = custom_ticker if custom_ticker else selected_asset
+    ticker = ie.normalize_ticker(raw_ticker)
+    
+    # HistÃ³rico em Meses/Anos
+    history_months = st.slider("HistÃ³rico de AnÃ¡lise (Meses)", 1, 60, 6)
+    analysis_period = history_months * 30
+    st.sidebar.caption(f"ðŸ“… PerÃ­odo: {history_months} meses ({history_months/12:.1f} anos)")
+    
+    timeframe = st.selectbox("Timeframe", 
+                            options=["DiÃ¡rio (1d)", "Semanal (1wk)", "Hora (1h)"],
+                            index=0)
+    interval_map = {"DiÃ¡rio (1d)": "1d", "Semanal (1wk)": "1wk", "Hora (1h)": "1h"}
+    interval = interval_map[timeframe]
+
+    with st.expander("ðŸ› ï¸ ParÃ¢metros do Indicador", expanded=True):
+        di_window = st.number_input("Janela DI (TendÃªncia)", 2, 100, 14, key="di_w")
+        adx_window = st.number_input("Janela ADX (ForÃ§a)", 2, 100, 14, key="adx_w")
+        adx_threshold = st.slider("Threshold ADX (NÃ­vel de ForÃ§a)", 10, 50, 32, key="adx_t")
+        
+    with st.expander("ðŸ›¡ï¸ GestÃ£o de Risco (ATR)", expanded=True):
+        sl_atr = st.number_input("Multiplicador Stop (ATR)", 0.5, 10.0, 2.0, step=0.5, key="sl_a")
+        tp_atr = st.number_input("Multiplicador Gain (ATR)", 0.5, 10.0, 3.0, step=0.5, key="tp_a")
+
+st.title("ðŸ“Š ADX/DMI Trend Master")
+st.markdown(f"### Ativo: **{ticker}** | Timeframe: **{timeframe}**")
+
+# Cache de dados atualizado para suportar intervalos
+@st.cache_data(ttl=600)
+def fetch_data_advanced(ticker, days=365, interval="1d"):
+    try:
+        end = datetime.datetime.now()
+        start = end - datetime.timedelta(days=days)
+        df = yf.download(ticker, start=start, end=end, interval=interval, progress=False, auto_adjust=True)
+        if df is None or df.empty: return None
+        return df
+    except Exception:
+        return None
+
+# --- EXECUÃ‡ÃƒO ---
+# Aumentamos o buffer para 150 (hora) e 80 (dia/semana) para compensar o descarte de inicializaÃ§Ã£o (burn-in)
+extra_days = 150 if interval == "1h" else 80
+df = fetch_data_advanced(ticker, days=analysis_period + extra_days, interval=interval)
+
+if df is not None and not df.empty:
+    # Limpeza rigorosa
+    df = df[df['Close'] > 0.1].copy()
+    df = df.dropna()
+    
+    df = ie.calculate_dmi(df, di_period=di_window, adx_period=adx_window)
+    
+    # --- FIX: Remove NaNs e ZEROS apÃ³s o cÃ¡lculo para evitar 'drop to zero' no grÃ¡fico ---
+    df = df.dropna(subset=['DI+', 'DI-', 'ADX'])
+    df = df[(df['DI+'] > 0) & (df['DI-'] > 0) & (df['ADX'] > 0)]
+    df = df[(df[['Open', 'High', 'Low', 'Close']] > 0.1).all(axis=1)]
+    
+    if not df.empty:
+        signals = ie.get_dmi_signals(df, adx_threshold=adx_threshold)
+        df_plot = df.tail(analysis_period)
+        
+        # Executa Backtest
+        bt_results = ie.run_system_backtest(df, di_window, adx_window, adx_threshold, sl_atr, tp_atr)
+    
+        # --- MÃ‰TRICAS PERSONALIZADAS ---
+        c1, c2, c3, c4 = st.columns(4)
+        
+        def metric_card(title, value, subvalue="", color="#fff", border_color="#30363d"):
+            st.markdown(f"""
+            <div style="
+                background: #161b22;
+                padding: 15px;
+                border-radius: 12px;
+                border: 1px solid {border_color};
+                text-align: center;
+                height: 100%;
+            ">
+                <div style="color: #8b949e; font-size: 0.9em; margin-bottom: 5px;">{title}</div>
+                <div style="color: {color}; font-size: 1.6em; font-weight: bold;">{value}</div>
+                <div style="color: #8b949e; font-size: 0.8em; margin-top: 5px;">{subvalue}</div>
+            </div>
+            """, unsafe_allow_html=True)
+
+        with c1:
+            color = "#00cc96" if signals['trend'] == "ALTA" else "#ff4b4b"
+            metric_card("TendÃªncia Atual", signals['trend'], color=color, border_color=color)
+            
+        with c2:
+            metric_card("ForÃ§a (ADX)", f"{signals['adx']:.2f}", subvalue=signals['strength'])
+            
+        with c3:
+            sig_color = "#00cc96" if signals['signal'] == "COMPRA" else "#ff4b4b" if signals['signal'] == "VENDA" else "#8b949e"
+            metric_card("Gatilho DMI", signals['signal'], color=sig_color)
+            
+        with c4:
+            kick_status = "âš ï¸ EXAUSTÃƒO" if signals['kick'] else "ESTÃVEL"
+            kick_color = "#ffaa00" if signals['kick'] else "#8b949e"
+            metric_card("Status de ForÃ§a", kick_status, subvalue="Aviso de Kick", color=kick_color)
+
+        st.markdown("<br>", unsafe_allow_html=True)
+
+        # --- MARKET REPLAY (SIMULADOR DINÃ‚MICO) ---
+        with st.expander("ðŸŽ¬ Market Replay (Simulador DinÃ‚mico)", expanded=st.session_state.replay_active):
+            r_col1, r_col2, r_col3 = st.columns([2, 1, 1])
+            
+            # Slider de Ponto de InÃ­cio (em % do grÃ¡fico)
+            start_point = r_col1.slider("Ponto de InÃ­cio (Passado -> Presente)", 0, len(df)-1, 
+                                       value=st.session_state.replay_idx if st.session_state.replay_active else 0)
+            
+            # Velocidade
+            st.session_state.replay_speed = r_col1.slider("Velocidade (segundos por candle)", 0.05, 2.0, st.session_state.replay_speed)
+            
+            if r_col2.button("â–¶ï¸ Play / Resume", use_container_width=True):
+                st.session_state.replay_active = True
+                if st.session_state.replay_idx == 0:
+                    st.session_state.replay_idx = start_point
+                st.rerun()
+                
+            if r_col3.button("â¹ï¸ Stop / Pause", use_container_width=True):
+                st.session_state.replay_active = False
+                st.rerun()
+            
+            if st.button("ðŸ”„ Resetar Replay", use_container_width=True):
+                st.session_state.replay_active = False
+                st.session_state.replay_idx = 0
+                st.rerun()
+
+        # Ajuste de dados para o Replay e CÃ¡lculo de Status de Trade no Momento
+        current_replay_trade = {"status": "FORA", "color": "#8b949e", "pnl": 0.0}
+        
+        if st.session_state.replay_active:
+            if st.session_state.replay_idx < len(df):
+                df_current = df.iloc[:st.session_state.replay_idx + 1]
+                signals = ie.get_dmi_signals(df_current, adx_threshold=adx_threshold)
+                df_plot = df_current.tail(analysis_period)
+                
+                # Check if we are currently "in a trade" at this specific index
+                # Precisamos de um backtest parcial para saber o status no momento exato
+                bt_partial = ie.run_system_backtest(df_current, di_window, adx_window, adx_threshold, sl_atr, tp_atr)
+                
+                # LÃ³gica simplificada: Se o Ãºltimo trade do backtest parcial ainda nÃ£o fechou no df total
+                # Mas no backtest parcial o motor fecha no Ãºltimo candle. 
+                # Vamos verificar se o Ãºltimo time de entrada Ã© o do Ãºltimo trade.
+                if bt_partial['trades']:
+                    last_trade = bt_partial['trades'][-1]
+                    # Se o tempo de saÃ­da Ã© o tempo do Ãºltimo candle do df_current, pode ser que ainda esteja "dentro"
+                    if last_trade['exit_time'] == df_current.index[-1]:
+                        # Verificamos se no backtest TOTAL esse trade tem uma saÃ­da posterior
+                        full_trades = bt_results['trades']
+                        matching_trade = next((t for t in full_trades if t['entry_time'] == last_trade['entry_time']), None)
+                        if matching_trade and matching_trade['exit_time'] > df_current.index[-1]:
+                            current_replay_trade = {
+                                "status": f"EM {last_trade['type']}",
+                                "color": "#00ff00" if last_trade['type'] == "LONG" else "#ff00ff",
+                                "pnl": (df_current['Close'].iloc[-1] / last_trade['entry_price'] - 1)*100 if last_trade['type'] == "LONG" else (last_trade['entry_price'] / df_current['Close'].iloc[-1] - 1)*100
+                            }
+            else:
+                st.session_state.replay_active = False
+                st.warning("Fim do histÃ³rico alcanÃ§ado.")
+                df_plot = df.tail(analysis_period)
+        else:
+            df_plot = df.tail(analysis_period)
+
+        st.markdown("<br>", unsafe_allow_html=True)
+
+        if st.session_state.replay_active:
+            st.info(f"ðŸ“ Modo Replay Ativo | PosiÃ§Ã£o: **{current_replay_trade['status']}** ({current_replay_trade['pnl']:.2f}%)")
+
+        # --- PERFORMANCE DO SISTEMA ---
+        st.subheader("ðŸ“ˆ Performance do Sistema (Trades Simulados)")
+        p1, p2, p3, p4 = st.columns(4)
+        p1.metric("Win Rate", f"{bt_results['win_rate']:.1f}%")
+        p2.metric("PnL Acumulado", f"{bt_results['pnl']:.2f}%")
+        p3.metric("Total de Trades", bt_results['trades_count'])
+        avg_pnl = bt_results['pnl'] / bt_results['trades_count'] if bt_results['trades_count'] > 0 else 0
+        p4.metric("PnL MÃ©dio/Trade", f"{avg_pnl:.2f}%")
+        st.markdown("<br>", unsafe_allow_html=True)
+
+    # --- OTIMIZADOR AVANÃ‡ADO ---
+    with st.expander("ðŸš€ Otimizador de ParÃ¢metros (Busca Exaustiva)"):
+        st.write("Selecione quais parÃ¢metros vocÃª deseja otimizar e defina o limite mÃ¡ximo de busca.")
+        
+        cols = st.columns(2)
+        params_to_opt = cols[0].multiselect(
+            "ParÃ¢metros para Otimizar",
+            options=["di_window", "adx_window", "adx_threshold", "sl_atr", "tp_atr"],
+            default=["di_window", "adx_window"]
+        )
+        
+        max_limits = {}
+        with cols[1]:
+            if "di_window" in params_to_opt: max_limits["di_window"] = st.number_input("Limite MÃ¡x DI", 10, 100, 30)
+            if "adx_window" in params_to_opt: max_limits["adx_window"] = st.number_input("Limite MÃ¡x ADX", 10, 100, 30)
+            if "adx_threshold" in params_to_opt: max_limits["adx_threshold"] = st.number_input("Limite MÃ¡x Threshold", 20, 60, 45)
+            if "sl_atr" in params_to_opt: max_limits["sl_atr"] = st.number_input("Limite MÃ¡x Stop ATR", 1.0, 10.0, 5.0)
+            if "tp_atr" in params_to_opt: max_limits["tp_atr"] = st.number_input("Limite MÃ¡x Gain ATR", 1.0, 10.0, 8.0)
+
+        if st.button("ðŸš€ Iniciar Busca Exaustiva"):
+            with st.spinner("Processando todas as combinaÃ§Ãµes..."):
+                current = {
+                    "di_window": di_window, "adx_window": adx_window, 
+                    "adx_threshold": adx_threshold, "sl_atr": sl_atr, "tp_atr": tp_atr
+                }
+                st.session_state.opt_results = ie.optimize_exhaustive(df, params_to_opt, current, max_limits)
+                st.success(f"OtimizaÃ§Ã£o finalizada! Testadas {st.session_state.opt_results['total_combinations']} combinaÃ§Ãµes.")
+
+        if st.session_state.opt_results is not None:
+            opt_res = st.session_state.opt_results
+            best = opt_res['best_params']
+            metrics = opt_res['metrics']
+            
+            st.markdown("### ðŸ† Melhor ConfiguraÃ§Ã£o Encontrada")
+            res_cols = st.columns(len(best))
+            for i, (k, v) in enumerate(best.items()):
+                res_cols[i].metric(k.replace('_', ' ').title(), f"{v:.1f}" if isinstance(v, float) else v)
+            
+            st.markdown("### ðŸ“Š Performance da Melhor ConfiguraÃ§Ã£o")
+            pm1, pm2, pm3 = st.columns(3)
+            pm1.metric("PnL MÃ¡ximo", f"{metrics['pnl']:.2f}%")
+            pm2.metric("Win Rate", f"{metrics['win_rate']:.1f}%")
+            pm3.metric("Total Trades", metrics['trades_count'])
+
+            if metrics['trades']:
+                st.markdown("#### ðŸ“‹ HistÃ³rico de Trades (Ideal)")
+                trades_df = pd.DataFrame(metrics['trades'])
+                trades_df['entry_time'] = trades_df['entry_time'].dt.strftime('%d/%m/%Y %H:%M')
+                trades_df['exit_time'] = trades_df['exit_time'].dt.strftime('%d/%m/%Y %H:%M')
+                st.dataframe(trades_df[['type', 'result', 'pnl', 'entry_time', 'exit_time']].style.format({"pnl": "{:.2f}%"}), use_container_width=True)
+            
+            if st.button("ðŸ—‘ï¸ Limpar Resultados da OtimizaÃ§Ã£o"):
+                st.session_state.opt_results = None
+                st.rerun()
+
+    # --- GRÃFICOS ---
+    # Subplots: PreÃ§o em cima, DMI/ADX em baixo
+    # Ajustamos row_heights para dar mais destaque ao indicador (0.55 / 0.45)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, 
+                        vertical_spacing=0.05, row_heights=[0.55, 0.45])
+
+    # FIX ROBUSTO: Usamos RangeIndex para o eixo X e mapeamos os labels
+    df_plot = df_plot.copy()
+    indices = np.arange(len(df_plot))
+    date_format = '%d/%m/%y' if interval != "1h" else '%d/%m %H:%M'
+    date_labels = df_plot.index.strftime(date_format)
+
+    # --- PINTAR FUNDO (TREND REGIMES) ---
+    # LÃ³gica: DI+ > DI- e ADX > Threshold = ALTA (Verde)
+    #        DI- > DI+ e ADX > Threshold = BAIXA (Vermelho)
+    #        O resto = Neutro (Sem cor)
+    
+    # Calculamos os regimes no trecho do plot
+    df_plot['regime'] = 'NEUTRO'
+    df_plot.loc[(df_plot['DI+'] > df_plot['DI-']) & (df_plot['ADX'] > adx_threshold), 'regime'] = 'ALTA'
+    df_plot.loc[(df_plot['DI-'] > df_plot['DI+']) & (df_plot['ADX'] > adx_threshold), 'regime'] = 'BAIXA'
+    
+    # Adicionamos vrects para os blocos de tendÃªncia
+    current_regime = None
+    start_idx = 0
+    
+    for i in range(len(df_plot)):
+        regime = df_plot['regime'].iloc[i]
+        if regime != current_regime:
+            if current_regime in ['ALTA', 'BAIXA']:
+                color = "rgba(0, 204, 150, 0.15)" if current_regime == 'ALTA' else "rgba(255, 75, 75, 0.15)"
+                fig.add_vrect(x0=start_idx-0.5, x1=i-0.5, fillcolor=color, layer="below", line_width=0, row=1, col=1)
+            start_idx = i
+            current_regime = regime
+            
+    # Fecha o Ãºltimo bloco
+    if current_regime in ['ALTA', 'BAIXA']:
+        color = "rgba(0, 204, 150, 0.15)" if current_regime == 'ALTA' else "rgba(255, 75, 75, 0.15)"
+        fig.add_vrect(x0=start_idx-0.5, x1=len(df_plot)-0.5, fillcolor=color, layer="below", line_width=0, row=1, col=1)
+
+    # 1. Candlestick
+    fig.add_trace(go.Candlestick(
+        x=indices,
+        open=df_plot['Open'], high=df_plot['High'], 
+        low=df_plot['Low'], close=df_plot['Close'], 
+        name='PreÃ§o'
+    ), row=1, col=1)
+
+    # 2. DMI / ADX
+    fig.add_trace(go.Scatter(x=indices, y=df_plot['DI+'], name='DI+ (Verde)', line=dict(color='#00cc96', width=2)), row=2, col=1)
+    fig.add_trace(go.Scatter(x=indices, y=df_plot['DI-'], name='DI- (Vermelho)', line=dict(color='#ff4b4b', width=2)), row=2, col=1)
+    fig.add_trace(go.Scatter(x=indices, y=df_plot['ADX'], name='ADX (Branco)', line=dict(color='white', width=3, dash='dot')), row=2, col=1)
+    
+    # NÃ­vel de Threshold DinÃ¢mico
+    fig.add_hline(y=adx_threshold, line_dash="dash", line_color="orange", opacity=0.6, 
+                  annotation_text=f"Threshold: {adx_threshold}", row=2, col=1)
+
+    # Marcadores de Kick HistÃ³ricos
+    kicks = ie.detect_historical_kicks(df_plot, adx_threshold=adx_threshold)
+    if kicks.any():
+        kick_indices = np.where(kicks)[0]
+        fig.add_trace(go.Scatter(
+            x=kick_indices, y=df_plot['ADX'].iloc[kick_indices],
+            mode='markers', name='Kick (ExaustÃ£o)',
+            marker=dict(symbol='x', size=12, color='yellow')
+        ), row=2, col=1)
+
+    # Marcadores de Trade (SimulaÃ§Ã£o) no GrÃ¡fico
+    if bt_results['trades']:
+        df_indices = df_plot.index
+        for trade in bt_results['trades']:
+            if trade['entry_time'] in df_indices:
+                idx = df_indices.get_loc(trade['entry_time'])
+                color = "#00ff00" if trade['type'] == "LONG" else "#ff00ff"
+                symbol = "triangle-up" if trade['type'] == "LONG" else "triangle-down"
+                fig.add_trace(go.Scatter(
+                    x=[idx], y=[df_plot['Close'].iloc[idx]],
+                    mode='markers', name=f"Entrada {trade['type']}",
+                    marker=dict(symbol=symbol, size=14, color=color),
+                    showlegend=False
+                ), row=1, col=1)
+            
+            if trade['exit_time'] in df_indices:
+                idx = df_indices.get_loc(trade['exit_time'])
+                fig.add_trace(go.Scatter(
+                    x=[idx], y=[df_plot['Close'].iloc[idx]],
+                    mode='markers', name=f"SaÃ­da {trade['result']}",
+                    marker=dict(symbol='x', size=10, color='white'),
+                    showlegend=False
+                ), row=1, col=1)
+
+    # ConfiguraÃ§Ã£o de Eixos
+    fig.update_xaxes(
+        tickmode='array',
+        tickvals=indices[::max(1, len(indices)//10)], 
+        ticktext=date_labels[::max(1, len(indices)//10)],
+        row=1, col=1
+    )
+    fig.update_xaxes(
+        tickmode='array',
+        tickvals=indices[::max(1, len(indices)//10)],
+        ticktext=date_labels[::max(1, len(indices)//10)],
+        row=2, col=1
+    )
+
+    fig.update_layout(height=800, template='plotly_dark', xaxis_rangeslider_visible=False,
+                      margin=dict(l=50, r=50, t=30, b=50), showlegend=True,
+                      hovermode='x unified')
+    
+    st.plotly_chart(fig, use_container_width=True)
+
+    # LOOP DO REPLAY (Executa apÃ³s renderizar o grÃ¡fico)
+    if st.session_state.replay_active and st.session_state.replay_idx < len(df):
+        time.sleep(st.session_state.replay_speed)
+        st.session_state.replay_idx += 1
+        st.rerun()
+
+    # --- EXPLICAÃ‡ÃƒO ---
+    with st.expander("â„¹ï¸ Como interpretar este indicador?"):
+        st.markdown("""
+        O sistema **DMI (Directional Movement Index)** baseia-se em 3 linhas principais:
+        
+        1. **DI+ (Linha Verde/Tracejada):** Representa a forÃ§a compradora. Se estiver acima da vermelha, a tendÃªncia Ã© de Alta.
+        2. **DI- (Linha Vermelha/SÃ³lida):** Representa a forÃ§a vendedora. Se estiver acima da verde, a tendÃªncia Ã© de Baixa.
+        3. **ADX (Linha Branca/Pontilhada):** Mede a **forÃ§a** da tendÃªncia, independente da direÃ§Ã£o.
+           * **Acima do Threshold:** TendÃªncia forte.
+           * **Abaixo do Threshold:** Mercado lateralizado (embolado).
+        
+        **O Gatilho de 'Kick' (Bico):**
+        O Professor Edu Becker identifica o 'Kick' quando o ADX estÃ¡ subindo forte e faz uma curva sÃºbita para baixo. 
+        Isso sinaliza a **exaustÃ£o** do momentum atual, sugerindo um topo ou fundo prÃ³ximo.
+        """)
+
+else:
+    st.error("NÃ£o foi possÃ­vel carregar os dados. Verifique o ticker e sua conexÃ£o.")
+
