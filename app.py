@@ -234,12 +234,24 @@ with tab_adx:
         - **DI+:** {signals.get('di_plus',0):.1f} | **DI-:** {signals.get('di_minus',0):.1f}
         - {'⚠️ Kick (Exaustão) detectado!' if signals['kick'] else '✅ Momentum estável.'}
         """)
-        with st.expander("ℹ️ Como Interpretar ADX/DMI"):
+        with st.expander("ℹ️ Teoria e Cálculo: ADX/DMI (Wilder's DMI)"):
             st.markdown("""
-            - **DI+ > DI-**: Compradores no controle → tendência de alta.
-            - **DI- > DI+**: Vendedores no controle → tendência de baixa.
-            - **ADX > 32**: Tendência com força institucional confirmada.
-            - **Kick**: ADX vira para baixo após um pico → exaustão do movimento.
+            ### 🏛️ Origem e Contexto
+            Desenvolvido por **J. Welles Wilder Jr.** em 1978 (no clássico livro *"New Concepts in Technical Trading Systems"*), o **Index de Movimento Direcional (DMI)** é o padrão ouro para avaliar a presença, direção e força de uma tendência. Wilder buscava uma forma de filtrar ativos voláteis sem tendência definida, onde sistemas seguidores de tendência tendem a falhar.
+
+            ### 🧮 Lógica de Cálculo (Passo a Passo)
+            1.  **True Range (TR):** Calcula a maior distância percorrida pelo preço hoje (considerando o fechamento de ontem).
+            2.  **Directional Movement (+DM e -DM):** Mede se o preço se moveu acima da máxima anterior ou abaixo da mínima anterior.
+            3.  **Suavização de Wilder:** Aplica uma média móvel exponencial específica para estabilizar os dados (o algoritmo usa `EWMalpha=1/period`).
+            4.  **DI+ e DI-:** Normaliza o movimento direcional pelo ATR (Average True Range).
+            5.  **ADX (Average Directional Index):** Uma segunda suavização (DX) que nos dá a **força líquida** do movimento, independente do lado.
+
+            ### 💡 Como Interpretar este Dashboard
+            - **Cruzamento DI+/DI-:** É o gatilho de direção. Se o **Verde (DI+)** está por cima, a pressão é compradora. Se o **Vermelho (DI-)** lidera, a pressão é vendedora.
+            - **Zonas de Poder do ADX:**
+                - **Debaixo de 20:** Mercado em acumulação lateral ou "morto". Evite trades de tendência.
+                - **Acima de 32:** Tendência robusta confirmada. É o "Sweet Spot" para o sistema operar.
+                - **Pico e Queda (⚡):** O marcador de **Kick** indica que o momentum institucional está desacelerando. Pode ser hora de realizar lucros.
             """)
     with col_t:
         if bt_adx['trades']:
@@ -362,12 +374,21 @@ with tab_wyckoff:
         - **Sinal:** {'🌱 Spring (Compra)' if w_spr else '📌 Upthrust (Venda)' if w_upt else '⏳ Aguardando setup'}
         - **Fase:** {signals_w['status']}
         """)
-        with st.expander("ℹ️ Teoria de Wyckoff"):
+        with st.expander("ℹ️ Aprofundamento: Teoria e Ciclos de Richard Wyckoff"):
             st.markdown("""
-            - **Volume Climático**: Exaustão — muita atividade, possível troca de mãos institucional.
-            - **Esforço vs Resultado**: Volume alto + corpo pequeno = Absorção (Big Players segurando).
-            - **Spring**: Falsa quebra de suporte antes de uma alta forte.
-            - **Upthrust**: Falsa quebra de resistência para capturar liquidez.
+            ### 🏛️ O "Composite Man" e as Mãos Fortes
+            **Richard Wyckoff** mapeou o comportamento dos grandes investidores no início do século XX. O conceito central é que o mercado é movido pelo **"Operador Composto"** (Mãos Fortes), que segue ciclos repetitivos de quatro fases: **Acumulação → Markup (Alta) → Distribuição → Markdown (Baixa)**.
+
+            ### 📜 As 3 Leis Universais
+            1.  **Oferta vs Procura:** O motor primordial dos preços.
+            2.  **Causa vs Efeito:** O tamanho da lateralização (Causa) determina a magnitude da tendência seguinte (Efeito).
+            3.  **Esforço vs Resultado:** Medido pelo Volume. Se o Volume é imenso mas o preço não rompe, há **Absorção** institucional.
+
+            ### 🗺️ Anatomia do Setup (Sinais no Gráfico)
+            - **Spring (🌱):** A "mola". É um rompimento falso de suporte projetado para capturar a liquidez (stops) de traders de varejo antes de um rali forte.
+            - **Upthrust (📌):** O inverso do Spring. Ocorre no topo de uma lateralização para induzir compras erradas antes de um colapso.
+            - **Absorção (🔵):** Quando o volume sobe drasticamente em candles pequenos perto de suportes/resistências. Indica que o "Composite Man" está aceitando todas as ordens para virar a mão.
+            - **Zonas de Suporte/Resistência:** Marcadas no gráfico como as fronteiras do "Trading Range" de Wyckoff.
             """)
     with ct:
         if bt_wyckoff['trades']:
@@ -512,12 +533,20 @@ with tab_ict:
         - **Liquidez:** {'💧 Topo/fundo duplo visível' if has_liq else 'Baixa liquidez na região'}
         - **Fase:** {signals_i['status']} → **{signals_i['signal']}**
         """)
-        with st.expander("ℹ️ Conceitos ICT / SMC"):
+        with st.expander("ℹ️ Aprofundamento: ICT e Smart Money Concepts (SMC)"):
             st.markdown("""
-            - **FVG (Fair Value Gap)**: Desequilíbrio entre candles — o preço tende a retornar para "mitigar".
-            - **Order Block**: Onde instituições colocaram ordens. Age como S/R de alta probabilidade.
-            - **Liquidity Pool**: Topos/fundos duplos com stops acumulados. Mercado é atraído para retirar liquidez.
-            - **▲ Verde** = Entrada LONG | **▼ Rosa** = Entrada SHORT | **✕ Verde/Vermelho** = Saída (lucro/perda)
+            ### 🏛️ O Algoritmo de Entrega de Preço (IPDA)
+            O sistema **ICT (Inner Circle Trader)**, criado por **Michael J. Huddleston**, afirma que o mercado financeiro é controlado por um algoritmo central das instituições (IPDA) projetado para buscar dois objetivos: **Liquidez** e **Rebalanceamento**.
+
+            ### 🕯️ Pilares Técnicos do Smart Money
+            1.  **Fair Value Gap (FVG):** Um desequilíbrio (Imbalance) onde o preço se moveu tão rápido que não houve negociação eficiente em todos os níveis. O preço é "atraído" de volta para essas zonas sombreadas para mitigar o vácuo.
+            2.  **Order Block (OB):** Zonas de alta probabilidade onde instituições iniciaram um movimento impulsivo. São os "rastros de pegada" das mãos fortes.
+            3.  **Liquidity Sweep:** O mercado frequentemente viola topos/fundos anteriores (Liquidity Pools) apenas para coletar stops e então reverter.
+
+            ### 💡 Interpretando os Sinais ICT
+            - **Reteste de FVG:** Quando o preço entra na zona sombreada do FVG e começa a rejeitar, é um sinal clássico de entrada a favor da estrutura.
+            - **Order Blocks (🟢/🔴):** Funcionam como "ímãs" de preço. Se o preço toca um OB verde e reage positivamente com um rompimento de estrutura, a probabilidade de alta é superior a 70%.
+            - **Divergência SMT:** Uma ferramenta avançada que detecta quando um ativo correlacionado (ex: BTC vs ETH) falha em fazer um novo topo enquanto o outro faz, sinalizando uma reversão iminente.
             """)
     with ci_t:
         if bt_ict['trades']:
