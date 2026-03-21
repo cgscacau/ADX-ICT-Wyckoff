@@ -16,7 +16,7 @@ def test_logic():
     # Testar cálculo
     try:
         df_dmi = ie.calculate_dmi(df, di_period=5) # Janela curta para teste
-        print("✅ calculation test passed (pandas_ta required).")
+        print("✅ calculation test passed.")
         
         # Testar sinais
         signals = ie.get_dmi_signals(df_dmi)
