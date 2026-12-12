@@ -1,30 +1,22 @@
 import Phaser from 'phaser';
-import { COLS, ENEMIES, LEVELS, ROWS, TILE, TOWERS, TOWER_ORDER, type TowerId, type DmgType } from '../core/data';
+import { COLS, LEVELS, ROWS, TILE, TOWERS, TOWER_ORDER, type TowerId } from '../core/data';
 import { SPELLS, Sim, type SimEvent, type Tower } from '../core/sim';
-import { drawEnemy, drawHpBar, drawMap, drawStar, drawTower } from '../art';
+import { drawStar } from '../art';
+import { World3D, type ViewState } from '../render3d';
 import { Save } from '../save';
 import { Sfx } from '../sfx';
 import { FONT, SERIF, makeButton, type Btn } from '../ui/widgets';
-import { clamp, setupView, viewSize } from '../view';
+import { DPR, clamp, setupView, viewSize } from '../view';
 
 const WORLD_W = COLS * TILE, WORLD_H = ROWS * TILE;
+void COLS; void ROWS;
 const ROLE: Record<TowerId, string> = { sword: 'Alvo único', thunder: 'Cadeia', lotus: 'Lentidão', cauldron: 'Área', array: 'Aura' };
 const TARGET_LABEL = { first: 'Primeiro', strong: 'Mais forte', weak: 'Mais fraco' } as const;
 const hex = (c: number) => '#' + c.toString(16).padStart(6, '0');
 
-type Fx =
-  | { k: 'ring'; x: number; y: number; r: number; color: number; t: number; dur: number }
-  | { k: 'bolt'; pts: [number, number][]; t: number; dur: number; color: number }
-  | { k: 'wisp'; x: number; y: number; vx: number; vy: number; color: number; t: number; dur: number }
-  | { k: 'spark'; x: number; y: number; color: number; t: number; dur: number }
-  | { k: 'column'; x: number; y: number; r: number; top: number; t: number; dur: number }
-  | { k: 'frost'; t: number; dur: number };
-
-const DMG_COLOR: Record<DmgType, number> = { physical: 0xdff6ff, lightning: 0xfff176, fire: 0xff8a50, ice: 0xb388ff };
-
 interface Layout {
   sw: number; sh: number; wide: boolean; u: number; hudH: number; bh: number;
-  gx: number; gy: number; k: number; // posição e escala do campo
+  ax: number; ay: number; aw: number; ah: number; // área do campo 3D (px CSS)
   px: number; py: number; pw: number; ph: number; // painel (lateral ou inferior)
 }
 interface Card { id: TowerId; c: Phaser.GameObjects.Container; bg: Phaser.GameObjects.Graphics; cost: Phaser.GameObjects.Text; cw: number; ch: number }
@@ -32,11 +24,8 @@ interface Card { id: TowerId; c: Phaser.GameObjects.Container; bg: Phaser.GameOb
 export class GameScene extends Phaser.Scene {
   sim!: Sim; levelIdx = 0; speed = 1; paused = false; modal = false; acc = 0;
   L!: Layout;
-  private bgRect!: Phaser.GameObjects.Rectangle;
-  private world!: Phaser.GameObjects.Container;
-  private gMap!: Phaser.GameObjects.Graphics; private gSel!: Phaser.GameObjects.Graphics; private gTowers!: Phaser.GameObjects.Graphics;
-  private gEnemies!: Phaser.GameObjects.Graphics; private gProj!: Phaser.GameObjects.Graphics; private gFx!: Phaser.GameObjects.Graphics;
-  private fx: Fx[] = [];
+  private w3!: World3D;
+  private gHp!: Phaser.GameObjects.Graphics; private gOver!: Phaser.GameObjects.Graphics; private frostT = 0;
   private armed: TowerId | null = null; private selTile: { c: number; r: number } | null = null; private selTower: Tower | null = null;
   private hover: { c: number; r: number } | null = null; private castMode = false; private infoType: TowerId | null = null;
   private txtStones!: Phaser.GameObjects.Text; private txtLives!: Phaser.GameObjects.Text; private txtWave!: Phaser.GameObjects.Text;
@@ -52,7 +41,7 @@ export class GameScene extends Phaser.Scene {
 
   constructor() { super('Game'); }
   init(d: { level?: number }) {
-    this.levelIdx = d.level ?? 0; this.speed = 1; this.paused = false; this.modal = false; this.acc = 0; this.fx = []; this.armed = null; this.selTile = null;
+    this.levelIdx = d.level ?? 0; this.speed = 1; this.paused = false; this.modal = false; this.acc = 0; this.frostT = 0; this.armed = null; this.selTile = null;
     this.selTower = null; this.castMode = false; this.overlay = []; this.overlayArgs = null; this.cards = []; this.vignette = 0; this.lastPanel = ''; this.ui = []; this.buildUi = []; this.hint = undefined; this.hintMsg = '';
   }
 
@@ -60,19 +49,14 @@ export class GameScene extends Phaser.Scene {
     setupView(this);
     this.sim = new Sim(LEVELS[this.levelIdx]);
     (window as unknown as { __td: unknown }).__td = this; // gancho para testes automatizados
-    const { w, h } = viewSize(this);
-    this.bgRect = this.add.rectangle(0, 0, w, h, 0x0c121c).setOrigin(0);
-    this.world = this.add.container(0, 0);
-    this.gMap = this.add.graphics(); this.gSel = this.add.graphics(); this.gTowers = this.add.graphics();
-    this.gEnemies = this.add.graphics(); this.gProj = this.add.graphics(); this.gFx = this.add.graphics();
-    this.world.add([this.gMap, this.gSel, this.gTowers, this.gEnemies, this.gProj, this.gFx]);
-    drawMap(this.gMap, this.sim);
+    this.w3 = new World3D(this.game.canvas.parentElement as HTMLElement, this.sim, DPR);
+    this.gHp = this.add.graphics().setDepth(15); this.gOver = this.add.graphics().setDepth(16);
     this.build();
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.onPointer(p));
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => { this.hover = this.tileAt(p); });
     this.input.keyboard?.on('keydown', (e: KeyboardEvent) => this.onKey(e));
     this.scale.on('resize', this.onResize);
-    this.events.once('shutdown', () => this.scale.off('resize', this.onResize));
+    this.events.once('shutdown', () => { this.scale.off('resize', this.onResize); this.w3.dispose(); });
     if (this.levelIdx === 0) this.showHint('Toque num espaço livre e escolha uma torre.\nProteja a Veia Espiritual no portão.');
     this.cameras.main.fadeIn(350, 0, 0, 0);
   }
@@ -85,8 +69,7 @@ export class GameScene extends Phaser.Scene {
     let ax = 0, ay = hudH, aw = sw, ah = sh - hudH, px: number, py: number, pw: number, ph: number;
     if (wide) { pw = Math.round(152 * u); ph = sh - hudH; px = sw - pw; py = hudH; aw = sw - pw; }
     else { ph = Math.round(86 * u); pw = sw; px = 0; py = sh - ph; ah = sh - hudH - ph; }
-    const k = Math.min(aw / WORLD_W, ah / WORLD_H);
-    return { sw, sh, wide, u, hudH, bh, gx: ax + (aw - WORLD_W * k) / 2, gy: ay + (ah - WORLD_H * k) / 2, k, px, py, pw, ph };
+    return { sw, sh, wide, u, hudH, bh, ax, ay, aw, ah, px, py, pw, ph };
   }
 
   private relayout() {
@@ -100,8 +83,7 @@ export class GameScene extends Phaser.Scene {
     this.ui = []; this.buildUi = []; this.cards = [];
     const L = this.L = this.computeLayout();
     const reg = <T extends Phaser.GameObjects.GameObject>(o: T): T => { this.ui.push(o); return o; };
-    this.bgRect.setSize(L.sw, L.sh);
-    this.world.setPosition(L.gx, L.gy).setScale(L.k);
+    this.w3.setSize(L.sw, L.sh); this.w3.setArea(L.ax, L.ay, L.aw, L.ah);
     const u = L.u, bh = L.bh, my = (L.hudH - bh) / 2;
 
     // ----- barra superior -----
@@ -158,7 +140,7 @@ export class GameScene extends Phaser.Scene {
     const room = L.sw - (cardsEnd + 20);
     this.infoBanner = L.wide || room < 220;
     if (this.infoBanner) {
-      this.txtInfo = reg(this.add.text(L.gx + 8, L.gy + WORLD_H * L.k - 8, '', { fontFamily: FONT, fontSize: '14px', color: '#e6eefc', wordWrap: { width: Math.min(420, WORLD_W * L.k - 20) }, lineSpacing: 2, backgroundColor: 'rgba(8,12,20,0.82)', padding: { x: 9, y: 6 } }).setOrigin(0, 1).setDepth(19));
+      this.txtInfo = reg(this.add.text(L.ax + 8, L.ay + L.ah - 8, '', { fontFamily: FONT, fontSize: '14px', color: '#e6eefc', wordWrap: { width: Math.min(420, L.aw - 20) }, lineSpacing: 2, backgroundColor: 'rgba(8,12,20,0.82)', padding: { x: 9, y: 6 } }).setOrigin(0, 1).setDepth(19));
     } else {
       this.txtInfo = reg(this.add.text(cardsEnd + 16, L.py + 6, '', { fontFamily: FONT, fontSize: '14px', color: '#b9c6dd', wordWrap: { width: room - 10 }, lineSpacing: 1 }).setDepth(21));
       this.buildUi.push(this.txtInfo);
@@ -186,7 +168,7 @@ export class GameScene extends Phaser.Scene {
 
   private showHint(msg: string) {
     this.hintMsg = msg;
-    const L = this.L, c = this.add.container(L.gx + (WORLD_W * L.k) / 2, L.gy + WORLD_H * L.k - 46 * L.k - 14).setDepth(18);
+    const L = this.L, c = this.add.container(L.ax + L.aw / 2, L.ay + L.ah - 48).setDepth(18);
     const t = this.add.text(0, 0, msg, { fontFamily: FONT, fontSize: '16px', color: '#fff6d6', align: 'center', lineSpacing: 3 }).setOrigin(0.5);
     const bg = this.add.graphics(); bg.fillStyle(0x000000, 0.65); bg.fillRoundedRect(-t.width / 2 - 14, -t.height / 2 - 8, t.width + 28, t.height + 16, 12);
     c.add([bg, t]); this.hint = c;
@@ -195,10 +177,8 @@ export class GameScene extends Phaser.Scene {
 
   // ---------- Entrada ----------
   private tileAt(p: Phaser.Input.Pointer) {
-    const wp = this.cameras.main.getWorldPoint(p.x, p.y), L = this.L;
-    const lx = (wp.x - L.gx) / L.k, ly = (wp.y - L.gy) / L.k;
-    if (lx < 0 || ly < 0 || lx >= WORLD_W || ly >= WORLD_H) return null;
-    return { c: Math.floor(lx / TILE), r: Math.floor(ly / TILE) };
+    const wp = this.cameras.main.getWorldPoint(p.x, p.y);
+    return this.w3.pick(wp.x, wp.y);
   }
   private onPointer(p: Phaser.Input.Pointer) {
     Sfx.init();
@@ -242,12 +222,12 @@ export class GameScene extends Phaser.Scene {
     const tw = this.sim.build(id, c, r);
     if (!tw) { Sfx.play('error'); return; }
     Sfx.play('build'); this.dismissHint();
-    this.fx.push({ k: 'ring', x: tw.x, y: tw.y, r: 40, color: TOWERS[id].color, t: 0, dur: 0.45 });
+    this.w3.ring(tw.x, tw.y, 46, TOWERS[id].color, 0.5);
     if (clearTile) { this.selTile = null; this.selTower = tw; }
   }
   private upgradeSel() {
     const t = this.selTower; if (!t || this.modal) return;
-    if (this.sim.upgrade(t)) { Sfx.play('upgrade'); this.fx.push({ k: 'ring', x: t.x, y: t.y, r: 52, color: 0xffd54f, t: 0, dur: 0.6 }); } else Sfx.play('error');
+    if (this.sim.upgrade(t)) { Sfx.play('upgrade'); this.w3.ring(t.x, t.y, 60, 0xffd54f, 0.6); } else Sfx.play('error');
   }
   private sellSel() {
     const t = this.selTower; if (!t || this.modal) return;
@@ -298,55 +278,35 @@ export class GameScene extends Phaser.Scene {
   }
 
   // ---------- Efeitos ----------
-  private toScreen(x: number, y: number) { return { x: this.L.gx + x * this.L.k, y: this.L.gy + y * this.L.k }; }
-  private pop(x: number, y: number, s: string, color: number) {
-    const p = this.toScreen(x, y);
-    const txt = this.add.text(clamp(p.x, 70, this.L.sw - 70), p.y, s, { fontFamily: FONT, fontSize: '17px', color: hex(color), fontStyle: 'bold', stroke: '#000000', strokeThickness: 4 }).setOrigin(0.5).setDepth(30);
+  private pop(x: number, y: number, str: string, color: number) {
+    const p = this.w3.simToScreen(x, y, 0.9), L = this.L;
+    const txt = this.add.text(clamp(p.x, L.ax + 60, L.ax + L.aw - 60), clamp(p.y, L.ay + 20, L.ay + L.ah - 20), str, { fontFamily: FONT, fontSize: '17px', color: hex(color), fontStyle: 'bold', stroke: '#000000', strokeThickness: 4 }).setOrigin(0.5).setDepth(30);
     this.tweens.add({ targets: txt, y: txt.y - 30, alpha: 0, duration: 900, ease: 'Cubic.easeOut', onComplete: () => txt.destroy() });
   }
-  private banner(s: string, color = '#ffe9a8') {
-    const L = this.L, fs = Math.round(clamp(52 * L.k * 1.1, 26, 52));
-    const txt = this.add.text(L.gx + (WORLD_W * L.k) / 2, L.gy + 140 * L.k, s, { fontFamily: SERIF, fontSize: `${fs}px`, color, fontStyle: 'bold', stroke: '#0b1220', strokeThickness: 7 }).setOrigin(0.5).setDepth(35).setAlpha(0);
+  private banner(str: string, color = '#ffe9a8') {
+    const L = this.L, fs = Math.round(clamp(L.aw / 20, 26, 52));
+    const txt = this.add.text(L.ax + L.aw / 2, L.ay + L.ah * 0.24, str, { fontFamily: SERIF, fontSize: `${fs}px`, color, fontStyle: 'bold', stroke: '#0b1220', strokeThickness: 7 }).setOrigin(0.5).setDepth(35).setAlpha(0);
     this.tweens.add({ targets: txt, alpha: 1, y: txt.y - 10, duration: 350, yoyo: true, hold: 900, onComplete: () => txt.destroy() });
   }
-  private onSpellFreeze() { Sfx.play('freeze'); this.fx.push({ k: 'frost', t: 0, dur: 0.9 }); }
-  private bolt(pts: [number, number][], color: number, dur = 0.26, jag = 9): Fx {
-    const out: [number, number][] = [pts[0]];
-    for (let i = 1; i < pts.length; i++) {
-      const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], n = 5, nx = -(y1 - y0), ny = x1 - x0, l = Math.hypot(nx, ny) || 1;
-      for (let j = 1; j <= n; j++) { const f = j / n, o = j === n ? 0 : (Math.random() - 0.5) * 2 * jag; out.push([x0 + (x1 - x0) * f + (nx / l) * o, y0 + (y1 - y0) * f + (ny / l) * o]); }
-    }
-    return { k: 'bolt', pts: out, t: 0, dur, color };
-  }
+  private onSpellFreeze() { Sfx.play('freeze'); this.frostT = 0.9; }
 
   private handle(ev: SimEvent) {
+    this.w3.fxEvent(ev);
     switch (ev.k) {
       case 'fire': Sfx.play('shoot'); break;
-      case 'hit': if (this.fx.length < 160) this.fx.push({ k: 'spark', x: ev.x, y: ev.y, color: DMG_COLOR[ev.dmgType], t: 0, dur: 0.22 }); Sfx.play('hit'); break;
-      case 'death': {
-        Sfx.play('death'); this.pop(ev.x, ev.y - 16, `+${ev.reward}`, 0x8ff0ff);
-        const n = ev.type === 'boss' ? 16 : 4;
-        for (let i = 0; i < n; i++) this.fx.push({ k: 'wisp', x: ev.x, y: ev.y, vx: (Math.random() - 0.5) * 60, vy: -30 - Math.random() * 50, color: ENEMIES[ev.type].color, t: 0, dur: 0.7 + Math.random() * 0.4 });
-        if (ev.type === 'boss') { this.cameras.main.shake(350, 0.008); Sfx.play('boom'); this.fx.push({ k: 'ring', x: ev.x, y: ev.y, r: 150, color: 0xff5252, t: 0, dur: 0.8 }); }
-        break;
-      }
-      case 'leak': Sfx.play('leak'); this.cameras.main.shake(180, 0.006); this.vignette = 1; this.pop(clamp(ev.x, 40, WORLD_W - 40), clamp(ev.y, 40, WORLD_H - 20), `-${ev.dmg} vida`, 0xff5252); break;
-      case 'bolt': Sfx.play('bolt'); this.fx.push(this.bolt(ev.pts, 0xfff59d)); break;
-      case 'splash': Sfx.play('boom'); this.fx.push({ k: 'ring', x: ev.x, y: ev.y, r: ev.r, color: 0xff8a50, t: 0, dur: 0.35 }); for (let i = 0; i < 5; i++) this.fx.push({ k: 'wisp', x: ev.x, y: ev.y, vx: (Math.random() - 0.5) * 90, vy: -20 - Math.random() * 40, color: 0xffa040, t: 0, dur: 0.5 }); break;
-      case 'pulse': this.fx.push({ k: 'ring', x: ev.x, y: ev.y, r: ev.r, color: ev.color, t: 0, dur: 0.5 }); break;
+      case 'hit': Sfx.play('hit'); break;
+      case 'death': Sfx.play('death'); this.pop(ev.x, ev.y - 16, `+${ev.reward}`, 0x8ff0ff); if (ev.type === 'boss') Sfx.play('boom'); break;
+      case 'leak': Sfx.play('leak'); this.vignette = 1; this.pop(clamp(ev.x, 40, WORLD_W - 40), clamp(ev.y, 40, WORLD_H - 20), `-${ev.dmg} vida`, 0xff5252); break;
+      case 'bolt': Sfx.play('bolt'); break;
+      case 'splash': Sfx.play('boom'); break;
       case 'wave': {
         Sfx.play('wave'); this.banner(`Onda ${ev.n}`); this.dismissHint();
         if (this.sim.level.waves[ev.n - 1].some(([e]) => e === 'boss')) this.time.delayedCall(700, () => this.banner('O Senhor Demônio se aproxima!', '#ff8a80'));
         break;
       }
-      case 'spell':
-        if (ev.spell === 'lightning') {
-          const top = -this.L.gy / this.L.k - 20;
-          Sfx.play('thunder'); this.cameras.main.shake(300, 0.01); this.fx.push({ k: 'column', x: ev.x, y: ev.y, r: SPELLS.lightning.radius, top, t: 0, dur: 0.6 });
-          this.fx.push(this.bolt([[ev.x + 20, top], [ev.x, ev.y]], 0xffffff, 0.5, 26));
-        }
-        break;
+      case 'spell': if (ev.spell === 'lightning') Sfx.play('thunder'); break;
       case 'end': this.finish(ev.won); break;
+      default: break;
     }
   }
 
@@ -364,48 +324,22 @@ export class GameScene extends Phaser.Scene {
   }
 
   private draw(dt: number) {
-    const now = this.time.now / 1000, s = this.sim;
-    this.gSel.clear(); this.gTowers.clear(); this.gEnemies.clear(); this.gProj.clear(); this.gFx.clear();
-    const rangeCircle = (x: number, y: number, r: number, color: number, a = 1) => { this.gSel.fillStyle(color, 0.1 * a); this.gSel.fillCircle(x, y, r); this.gSel.lineStyle(2 / this.L.k, color, 0.6 * a); this.gSel.strokeCircle(x, y, r); };
-    const target = this.selTile ?? (this.armed ? this.hover : null);
-    if (target && s.inBounds(target.c, target.r)) {
-      const ok = s.canBuild(target.c, target.r), x = (target.c + 0.5) * TILE, y = (target.r + 0.5) * TILE;
-      this.gSel.fillStyle(ok ? 0x69f0ae : 0xff5252, 0.28); this.gSel.fillRoundedRect(target.c * TILE + 3, target.r * TILE + 3, TILE - 6, TILE - 6, 8);
-      const id = this.armed ?? this.infoType; if (id && ok) rangeCircle(x, y, TOWERS[id].levels[0].range * TILE, TOWERS[id].color);
-    } else if (this.hover && !this.armed && !this.castMode && s.canBuild(this.hover.c, this.hover.r)) {
-      this.gSel.lineStyle(2, 0xffffff, 0.25); this.gSel.strokeRoundedRect(this.hover.c * TILE + 4, this.hover.r * TILE + 4, TILE - 8, TILE - 8, 8);
+    const sim = this.sim, L = this.L;
+    if (this.selTower && !sim.towers.includes(this.selTower)) this.selTower = null;
+    const view: ViewState = { selTile: this.selTile, hoverTile: this.hover, armed: this.armed, infoType: this.infoType, selTower: this.selTower, castMode: this.castMode, castRadius: SPELLS.lightning.radius, canBuild: (c, r) => sim.canBuild(c, r) };
+    this.w3.render(dt, view);
+    // barras de vida (2D sobre o 3D)
+    const g = this.gHp; g.clear();
+    for (const e of sim.enemies) {
+      const boss = e.type === 'boss'; if (e.hp >= e.maxHp && !boss) continue;
+      const p = this.w3.simToScreen(e.x, e.y, boss ? 2.5 : e.type === 'jiangshi' ? 1.45 : 0.95), w = boss ? 54 : 28, f = Math.max(0, e.hp / e.maxHp);
+      g.fillStyle(0x000000, 0.7); g.fillRoundedRect(p.x - w / 2 - 1, p.y - 1, w + 2, 7, 3);
+      g.fillStyle(f > 0.5 ? 0x66bb6a : f > 0.25 ? 0xffca28 : 0xef5350, 1); g.fillRoundedRect(p.x - w / 2, p.y, w * f, 5, 2);
     }
-    if (this.selTower && s.towers.includes(this.selTower)) {
-      const t = this.selTower, def = TOWERS[t.type]; rangeCircle(t.x, t.y, def.levels[t.level].range * TILE, def.color);
-      if (t.level < 2) { this.gSel.lineStyle(1.5, 0xffd54f, 0.35); this.gSel.strokeCircle(t.x, t.y, def.levels[t.level + 1].range * TILE); }
-    } else if (this.selTower) this.selTower = null;
-    if (this.castMode && this.hover) rangeCircle((this.hover.c + 0.5) * TILE, (this.hover.r + 0.5) * TILE, SPELLS.lightning.radius, 0xfff176);
-    for (const t of s.towers) drawTower(this.gTowers, t, now, t === this.selTower);
-    for (const e of [...s.enemies].sort((a, b) => a.y - b.y)) drawEnemy(this.gEnemies, e, now, s.time < e.slowUntil && e.slowFactor > 0.05);
-    for (const e of s.enemies) drawHpBar(this.gEnemies, e);
-    for (const p of s.projectiles) {
-      if (p.kind === 'sword') {
-        const cx = Math.cos(p.ang), cy = Math.sin(p.ang);
-        this.gProj.fillStyle(0x7fd6ff, 0.35); this.gProj.fillCircle(p.x, p.y, 9);
-        this.gProj.fillStyle(0xe8fbff, 1); this.gProj.fillPoints([{ x: p.x + cx * 12, y: p.y + cy * 12 }, { x: p.x - cx * 8 - cy * 3, y: p.y - cy * 8 + cx * 3 }, { x: p.x - cx * 8 + cy * 3, y: p.y - cy * 8 - cx * 3 }], true);
-      } else {
-        this.gProj.fillStyle(0xff7043, 0.3); this.gProj.fillCircle(p.x, p.y, 15); this.gProj.fillStyle(0xff9e40, 1); this.gProj.fillCircle(p.x, p.y, 8); this.gProj.fillStyle(0xfff3b0, 1); this.gProj.fillCircle(p.x, p.y, 4);
-      }
-    }
-    const g = this.gFx;
-    for (const f of this.fx) {
-      f.t += dt; const p = Math.min(1, f.t / f.dur), inv = 1 - p;
-      switch (f.k) {
-        case 'ring': g.lineStyle(4 * inv + 1, f.color, inv * 0.9); g.strokeCircle(f.x, f.y, f.r * (1 - inv * inv)); g.fillStyle(f.color, 0.12 * inv); g.fillCircle(f.x, f.y, f.r * (1 - inv * inv)); break;
-        case 'bolt': g.lineStyle(9, f.color, 0.25 * inv); g.strokePoints(f.pts.map(([x, y]) => ({ x, y })), false); g.lineStyle(3, 0xffffff, inv); g.strokePoints(f.pts.map(([x, y]) => ({ x, y })), false); break;
-        case 'wisp': f.x += f.vx * dt; f.y += f.vy * dt; g.fillStyle(f.color, 0.8 * inv); g.fillCircle(f.x, f.y, 4 * inv + 1); break;
-        case 'spark': g.fillStyle(f.color, inv); g.fillCircle(f.x, f.y, 3 + p * 7); g.lineStyle(2, 0xffffff, inv * 0.8); g.strokeCircle(f.x, f.y, 2 + p * 9); break;
-        case 'column': g.fillStyle(0xffffff, 0.8 * inv); g.fillRect(f.x - 26 * inv - 4, f.top, 52 * inv + 8, f.y - f.top); g.fillStyle(0xfff176, 0.35 * inv); g.fillCircle(f.x, f.y, f.r * (0.6 + 0.4 * p)); g.lineStyle(4, 0xfff176, inv); g.strokeCircle(f.x, f.y, f.r); break;
-        case 'frost': g.fillStyle(0x80d8ff, 0.3 * inv); g.fillRect(0, 0, WORLD_W, WORLD_H); g.lineStyle(6, 0xe1f5fe, inv); g.strokeCircle(WORLD_W / 2, WORLD_H / 2, p * 700); break;
-      }
-    }
-    this.fx = this.fx.filter((f) => f.t < f.dur);
-    if (this.vignette > 0) { this.vignette = Math.max(0, this.vignette - dt * 2.2 - 0.004); g.lineStyle(26, 0xff1744, this.vignette * 0.55); g.strokeRect(0, 0, WORLD_W, WORLD_H); }
+    // sobreposições de tela: gelo e dano na veia
+    const o = this.gOver; o.clear();
+    if (this.frostT > 0) { this.frostT = Math.max(0, this.frostT - dt); const a = this.frostT / 0.9; o.fillStyle(0x80d8ff, 0.28 * a); o.fillRect(L.ax, L.ay, L.aw, L.ah); }
+    if (this.vignette > 0) { this.vignette = Math.max(0, this.vignette - dt * 2.2 - 0.004); o.lineStyle(22, 0xff1744, this.vignette * 0.5); o.strokeRect(L.ax + 11, L.ay + 11, L.aw - 22, L.ah - 22); }
   }
 
   private refreshUi() {

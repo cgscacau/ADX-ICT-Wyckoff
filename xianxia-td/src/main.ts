@@ -12,7 +12,7 @@ const game = new Phaser.Game({
   parent: host,
   width: Math.round(w * DPR),
   height: Math.round(h * DPR),
-  backgroundColor: '#0b0f14',
+  transparent: true,
   scale: { mode: Phaser.Scale.NONE, zoom: 1 / DPR },
   render: { antialias: true, roundPixels: false },
   input: { activePointers: 2 },
