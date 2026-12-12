@@ -5,114 +5,200 @@ import { drawEnemy, drawHpBar, drawMap, drawStar, drawTower } from '../art';
 import { Save } from '../save';
 import { Sfx } from '../sfx';
 import { FONT, SERIF, makeButton, type Btn } from '../ui/widgets';
+import { clamp, setupView, viewSize } from '../view';
 
-const W = 1152, H = 720, GRID_Y = 64, PANEL_Y = 640;
+const WORLD_W = COLS * TILE, WORLD_H = ROWS * TILE;
 const ROLE: Record<TowerId, string> = { sword: 'Alvo único', thunder: 'Cadeia', lotus: 'Lentidão', cauldron: 'Área', array: 'Aura' };
 const TARGET_LABEL = { first: 'Primeiro', strong: 'Mais forte', weak: 'Mais fraco' } as const;
+const hex = (c: number) => '#' + c.toString(16).padStart(6, '0');
 
 type Fx =
   | { k: 'ring'; x: number; y: number; r: number; color: number; t: number; dur: number }
   | { k: 'bolt'; pts: [number, number][]; t: number; dur: number; color: number }
   | { k: 'wisp'; x: number; y: number; vx: number; vy: number; color: number; t: number; dur: number }
   | { k: 'spark'; x: number; y: number; color: number; t: number; dur: number }
-  | { k: 'column'; x: number; y: number; r: number; t: number; dur: number }
+  | { k: 'column'; x: number; y: number; r: number; top: number; t: number; dur: number }
   | { k: 'frost'; t: number; dur: number };
 
 const DMG_COLOR: Record<DmgType, number> = { physical: 0xdff6ff, lightning: 0xfff176, fire: 0xff8a50, ice: 0xb388ff };
 
+interface Layout {
+  sw: number; sh: number; wide: boolean; u: number; hudH: number; bh: number;
+  gx: number; gy: number; k: number; // posição e escala do campo
+  px: number; py: number; pw: number; ph: number; // painel (lateral ou inferior)
+}
+interface Card { id: TowerId; c: Phaser.GameObjects.Container; bg: Phaser.GameObjects.Graphics; cost: Phaser.GameObjects.Text; cw: number; ch: number }
+
 export class GameScene extends Phaser.Scene {
   sim!: Sim; levelIdx = 0; speed = 1; paused = false; modal = false; acc = 0;
+  L!: Layout;
+  private bgRect!: Phaser.GameObjects.Rectangle;
   private world!: Phaser.GameObjects.Container;
   private gMap!: Phaser.GameObjects.Graphics; private gSel!: Phaser.GameObjects.Graphics; private gTowers!: Phaser.GameObjects.Graphics;
   private gEnemies!: Phaser.GameObjects.Graphics; private gProj!: Phaser.GameObjects.Graphics; private gFx!: Phaser.GameObjects.Graphics;
-  private gHud!: Phaser.GameObjects.Graphics;
   private fx: Fx[] = [];
   private armed: TowerId | null = null; private selTile: { c: number; r: number } | null = null; private selTower: Tower | null = null;
   private hover: { c: number; r: number } | null = null; private castMode = false; private infoType: TowerId | null = null;
   private txtStones!: Phaser.GameObjects.Text; private txtLives!: Phaser.GameObjects.Text; private txtWave!: Phaser.GameObjects.Text;
-  private txtInfo!: Phaser.GameObjects.Text; private txtTower!: Phaser.GameObjects.Text; private hint?: Phaser.GameObjects.Container;
-  private cards: { id: TowerId; c: Phaser.GameObjects.Container; bg: Phaser.GameObjects.Graphics; cost: Phaser.GameObjects.Text }[] = [];
+  private txtInfo!: Phaser.GameObjects.Text; private txtTower!: Phaser.GameObjects.Text; private hint?: Phaser.GameObjects.Container; private hintMsg = '';
+  private cards: Card[] = [];
   private btnCall!: Btn; private btnLightning!: Btn; private btnFreeze!: Btn; private btnSpeed!: Btn; private btnPause!: Btn;
   private btnUp!: Btn; private btnSell!: Btn; private btnTarget!: Btn;
-  private buildUi: Phaser.GameObjects.GameObject[] = []; private towerUi: Phaser.GameObjects.GameObject[] = [];
-  private overlay: Phaser.GameObjects.GameObject[] = [];
+  private infoBanner = false;
+  private ui: Phaser.GameObjects.GameObject[] = []; private buildUi: Phaser.GameObjects.GameObject[] = [];
+  private overlay: Phaser.GameObjects.GameObject[] = []; private overlayArgs: Parameters<GameScene['openOverlay']> | null = null;
   private vignette = 0; private lastPanel = '';
+  private onResize = () => this.relayout();
 
   constructor() { super('Game'); }
-  init(d: { level?: number }) { this.levelIdx = d.level ?? 0; this.speed = 1; this.paused = false; this.modal = false; this.acc = 0; this.fx = []; this.armed = null; this.selTile = null; this.selTower = null; this.castMode = false; this.overlay = []; this.cards = []; this.vignette = 0; this.lastPanel = ''; }
+  init(d: { level?: number }) {
+    this.levelIdx = d.level ?? 0; this.speed = 1; this.paused = false; this.modal = false; this.acc = 0; this.fx = []; this.armed = null; this.selTile = null;
+    this.selTower = null; this.castMode = false; this.overlay = []; this.overlayArgs = null; this.cards = []; this.vignette = 0; this.lastPanel = ''; this.ui = []; this.buildUi = []; this.hint = undefined; this.hintMsg = '';
+  }
 
   create() {
+    setupView(this);
     this.sim = new Sim(LEVELS[this.levelIdx]);
     (window as unknown as { __td: unknown }).__td = this; // gancho para testes automatizados
-    this.add.rectangle(0, 0, W, H, 0x0c121c).setOrigin(0);
-    this.world = this.add.container(0, GRID_Y);
+    const { w, h } = viewSize(this);
+    this.bgRect = this.add.rectangle(0, 0, w, h, 0x0c121c).setOrigin(0);
+    this.world = this.add.container(0, 0);
     this.gMap = this.add.graphics(); this.gSel = this.add.graphics(); this.gTowers = this.add.graphics();
     this.gEnemies = this.add.graphics(); this.gProj = this.add.graphics(); this.gFx = this.add.graphics();
     this.world.add([this.gMap, this.gSel, this.gTowers, this.gEnemies, this.gProj, this.gFx]);
     drawMap(this.gMap, this.sim);
-    const mask = this.make.graphics({}); mask.fillRect(0, GRID_Y, W, ROWS * TILE); this.world.setMask(mask.createGeometryMask());
-    this.gHud = this.add.graphics().setDepth(20);
-    this.buildHud(); this.buildPanel();
+    this.build();
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.onPointer(p));
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => { this.hover = this.tileAt(p); });
     this.input.keyboard?.on('keydown', (e: KeyboardEvent) => this.onKey(e));
-    if (this.levelIdx === 0) this.showHint('Toque num espaço livre e escolha uma torre.\nProteja a Veia Espiritual no portão — o primeiro portal abre em instantes.');
+    this.scale.on('resize', this.onResize);
+    this.events.once('shutdown', () => this.scale.off('resize', this.onResize));
+    if (this.levelIdx === 0) this.showHint('Toque num espaço livre e escolha uma torre.\nProteja a Veia Espiritual no portão.');
     this.cameras.main.fadeIn(350, 0, 0, 0);
   }
 
-  // ---------- Interface ----------
-  private buildHud() {
-    const t = (x: number, y: number, s: string, size = 22, color = '#f4efe0') => this.add.text(x, y, s, { fontFamily: FONT, fontSize: `${size}px`, color, fontStyle: 'bold' }).setDepth(21);
-    this.txtStones = t(44, 17, '0', 24, '#8ff0ff'); this.txtLives = t(214, 17, '0', 24, '#ff8a80'); this.txtWave = t(330, 8, '', 17, '#f4efe0');
-    this.btnCall = makeButton(this, 520, 10, 172, 44, 'Chamar onda', () => this.callWave(), { color: 0x2f6f4f, font: 16 }); this.btnCall.c.setDepth(21);
-    this.btnLightning = makeButton(this, 702, 10, 112, 44, 'Tribulação', () => this.toggleCast(), { color: 0x6b5a14, font: 16 }); this.btnLightning.c.setDepth(21);
-    this.btnFreeze = makeButton(this, 822, 10, 112, 44, 'Selo Gélido', () => { if (this.sim.castFreeze()) this.onSpellFreeze(); }, { color: 0x1d5f7a, font: 16 }); this.btnFreeze.c.setDepth(21);
-    this.btnSpeed = makeButton(this, 944, 10, 66, 44, '▶ 1x', () => { this.speed = this.speed === 1 ? 2 : this.speed === 2 ? 3 : 1; }, { font: 16 }); this.btnSpeed.c.setDepth(21);
-    this.btnPause = makeButton(this, 1018, 10, 54, 44, 'II', () => this.togglePause(), { font: 18 }); this.btnPause.c.setDepth(21);
-    const snd = makeButton(this, 1080, 10, 56, 44, Save.muted ? '♪̸' : '♪', () => { Save.muted = !Save.muted; snd.setText(Save.muted ? '♪̸' : '♪'); }, { font: 20 }); snd.c.setDepth(21);
-    this.gHud.fillStyle(0x121a28, 1); this.gHud.fillRect(0, 0, W, GRID_Y); this.gHud.fillStyle(0x000000, 0.4); this.gHud.fillRect(0, GRID_Y - 3, W, 3);
-    this.gHud.fillStyle(0x4fe3f7, 1); this.gHud.fillPoints([{ x: 24, y: 22 }, { x: 32, y: 32 }, { x: 24, y: 44 }, { x: 16, y: 32 }], true);
-    this.gHud.fillStyle(0xff5252, 1); this.gHud.fillCircle(196, 29, 7); this.gHud.fillCircle(207, 29, 7); this.gHud.fillTriangle(189, 33, 214, 33, 201.5, 48);
+  // ---------- Layout ----------
+  private computeLayout(): Layout {
+    const { w: sw, h: sh } = viewSize(this);
+    const u = clamp(sh / 600, 1, 1.3), wide = sw / sh > 1.7;
+    const hudH = Math.round(52 * u), bh = Math.round(44 * u);
+    let ax = 0, ay = hudH, aw = sw, ah = sh - hudH, px: number, py: number, pw: number, ph: number;
+    if (wide) { pw = Math.round(152 * u); ph = sh - hudH; px = sw - pw; py = hudH; aw = sw - pw; }
+    else { ph = Math.round(86 * u); pw = sw; px = 0; py = sh - ph; ah = sh - hudH - ph; }
+    const k = Math.min(aw / WORLD_W, ah / WORLD_H);
+    return { sw, sh, wide, u, hudH, bh, gx: ax + (aw - WORLD_W * k) / 2, gy: ay + (ah - WORLD_H * k) / 2, k, px, py, pw, ph };
   }
 
-  private buildPanel() {
-    const g = this.add.graphics().setDepth(20);
-    g.fillStyle(0x121a28, 1); g.fillRect(0, PANEL_Y, W, H - PANEL_Y); g.fillStyle(0x000000, 0.4); g.fillRect(0, PANEL_Y, W, 3);
+  private relayout() {
+    this.build();
+    if (this.hintMsg && this.hint) { this.hint.destroy(); this.showHint(this.hintMsg); }
+    if (this.overlayArgs) { const a = this.overlayArgs; this.openOverlay(...a); }
+  }
+
+  private build() {
+    for (const o of this.ui) o.destroy();
+    this.ui = []; this.buildUi = []; this.cards = [];
+    const L = this.L = this.computeLayout();
+    const reg = <T extends Phaser.GameObjects.GameObject>(o: T): T => { this.ui.push(o); return o; };
+    this.bgRect.setSize(L.sw, L.sh);
+    this.world.setPosition(L.gx, L.gy).setScale(L.k);
+    const u = L.u, bh = L.bh, my = (L.hudH - bh) / 2;
+
+    // ----- barra superior -----
+    const hg = reg(this.add.graphics().setDepth(20));
+    hg.fillStyle(0x121a28, 1); hg.fillRect(0, 0, L.sw, L.hudH); hg.fillStyle(0x000000, 0.4); hg.fillRect(0, L.hudH - 3, L.sw, 3);
+    const cy = L.hudH / 2;
+    hg.fillStyle(0x4fe3f7, 1); hg.fillPoints([{ x: 18, y: cy - 10 }, { x: 26, y: cy }, { x: 18, y: cy + 12 }, { x: 10, y: cy }], true);
+    const t = (x: number, y: number, s: string, size: number, color: string) => reg(this.add.text(x, y, s, { fontFamily: FONT, fontSize: `${size}px`, color, fontStyle: 'bold' }).setDepth(21));
+    const fs = Math.round(21 * u);
+    this.txtStones = t(34, cy - fs * 0.62, '0', fs, '#8ff0ff');
+    const lx = 34 + Math.round(fs * 3.4);
+    hg.fillStyle(0xff5252, 1); hg.fillCircle(lx + 6, cy - 3, 6); hg.fillCircle(lx + 16, cy - 3, 6); hg.fillTriangle(lx, cy, lx + 22, cy, lx + 11, cy + 12);
+    this.txtLives = t(lx + 28, cy - fs * 0.62, '0', fs, '#ff8a80');
+    const wx = lx + 28 + Math.round(fs * 2.2);
+    this.txtWave = t(wx, cy - 17, '', Math.round(14 * u), '#f4efe0'); this.txtWave.setLineSpacing(2);
+    // grupo de botões à direita
+    const gapB = 6, items: [number, string, () => void, number][] = [
+      [Math.round(146 * u), 'Chamar onda', () => this.callWave(), 0x2f6f4f], [Math.round(104 * u), 'Tribulação', () => this.toggleCast(), 0x6b5a14],
+      [Math.round(104 * u), 'Selo Gélido', () => { if (this.sim.castFreeze()) this.onSpellFreeze(); }, 0x1d5f7a],
+      [Math.round(62 * u), '▶ 1x', () => { this.speed = this.speed === 1 ? 2 : this.speed === 2 ? 3 : 1; }, 0x3b4a63],
+      [Math.round(48 * u), 'II', () => this.togglePause(), 0x3b4a63], [Math.round(48 * u), Save.muted ? '♪̸' : '♪', () => {}, 0x3b4a63],
+    ];
+    let x = L.sw - 8 - items.reduce((a, i) => a + i[0] + gapB, -gapB);
+    const bs: Btn[] = items.map(([bw, label, cb, col], i) => {
+      const b = makeButton(this, x, my, bw, bh, label, i === 5 ? () => { Save.muted = !Save.muted; b.setText(Save.muted ? '♪̸' : '♪'); } : cb, { color: col, font: Math.round(14 * u) + (i >= 4 ? 4 : 0) });
+      b.c.setDepth(21); reg(b.c); x += bw + gapB; return b;
+    });
+    [this.btnCall, this.btnLightning, this.btnFreeze, this.btnSpeed, this.btnPause] = bs;
+    this.btnPause.setActive(this.paused);
+
+    // ----- painel de construção / torre -----
+    const pg = reg(this.add.graphics().setDepth(20));
+    pg.fillStyle(0x121a28, 1); pg.fillRect(L.px, L.py, L.pw, L.ph); pg.fillStyle(0x000000, 0.4);
+    if (L.wide) pg.fillRect(L.px, L.py, 3, L.ph); else pg.fillRect(L.px, L.py, L.pw, 3);
+    let cardsEnd = 0;
     TOWER_ORDER.forEach((id, i) => {
-      const def = TOWERS[id], x = 12 + i * 158, y = PANEL_Y + 6;
-      const c = this.add.container(x, y).setDepth(21); const bg = this.add.graphics();
-      const glyph = this.add.text(30, 34, def.glyph, { fontFamily: SERIF, fontSize: '36px', color: '#' + def.color.toString(16).padStart(6, '0') }).setOrigin(0.5);
-      const name = this.add.text(56, 8, def.name.split(' ')[0] + '\n' + def.name.split(' ').slice(1).join(' '), { fontFamily: FONT, fontSize: '13px', color: '#e8e4d6', fontStyle: 'bold', lineSpacing: 0 });
-      const cost = this.add.text(56, 42, `◆ ${def.levels[0].cost}`, { fontFamily: FONT, fontSize: '17px', color: '#8ff0ff', fontStyle: 'bold' });
-      const key = this.add.text(144, 54, String(i + 1), { fontFamily: FONT, fontSize: '11px', color: '#6d7b93' }).setOrigin(1, 0);
-      c.add([bg, glyph, name, cost, key]); c.setSize(150, 68); c.setInteractive(new Phaser.Geom.Rectangle(0, 0, 150, 68), Phaser.Geom.Rectangle.Contains);
+      const def = TOWERS[id]; let cx: number, cyy: number, cw: number, ch: number;
+      if (L.wide) { const gap = 5; ch = Math.floor((L.ph - 12 - gap * 4) / 5); cw = L.pw - 14; cx = L.px + 7; cyy = L.py + 6 + i * (ch + gap); }
+      else { ch = L.ph - 14; cw = clamp(Math.floor((L.sw * 0.64 - 6 * 8) / 5), 104, Math.round(150 * u)); cx = 10 + i * (cw + 8); cyy = L.py + 7; cardsEnd = cx + cw; }
+      const c = reg(this.add.container(cx, cyy).setDepth(21)); const bg = this.add.graphics();
+      const gs = Math.round(Math.min(ch * 0.62, 36)), nf = Math.round(clamp(cw / 11, 11, 14) * (L.wide ? 1 : u * 0.95)), cf = Math.round(clamp(ch * 0.27, 14, 18));
+      const glyph = this.add.text(gs * 0.55 + 4, ch / 2, def.glyph, { fontFamily: SERIF, fontSize: `${gs}px`, color: hex(def.color) }).setOrigin(0.5);
+      const tx = gs + 14, nm = def.name.split(' ');
+      const name = this.add.text(tx, 5, nm[0] + '\n' + nm.slice(1).join(' '), { fontFamily: FONT, fontSize: `${nf}px`, color: '#e8e4d6', fontStyle: 'bold', lineSpacing: 0 });
+      const cost = this.add.text(tx, ch - cf - 6, `◆ ${def.levels[0].cost}`, { fontFamily: FONT, fontSize: `${cf}px`, color: '#8ff0ff', fontStyle: 'bold' });
+      c.add([bg, glyph, name, cost]);
+      if (!L.wide) c.add(this.add.text(cw - 6, ch - 15, String(i + 1), { fontFamily: FONT, fontSize: '10px', color: '#6d7b93' }).setOrigin(1, 0));
+      c.setSize(cw, ch); c.setInteractive(new Phaser.Geom.Rectangle(cw / 2, ch / 2, cw, ch), Phaser.Geom.Rectangle.Contains); // área deslocada: origem implícita 0.5 do Container
       c.on('pointerup', () => { Sfx.init(); this.onCard(id); });
       c.on('pointerover', () => { this.infoType = id; });
-      this.cards.push({ id, c, bg, cost }); this.buildUi.push(c);
+      this.cards.push({ id, c, bg, cost, cw, ch }); this.buildUi.push(c);
     });
-    this.txtInfo = this.add.text(814, PANEL_Y + 5, '', { fontFamily: FONT, fontSize: '14px', color: '#b9c6dd', wordWrap: { width: 326 }, lineSpacing: 1 }).setDepth(21);
-    this.buildUi.push(this.txtInfo);
-    this.txtTower = this.add.text(18, PANEL_Y + 8, '', { fontFamily: FONT, fontSize: '17px', color: '#f4efe0', lineSpacing: 6, wordWrap: { width: 560 } }).setDepth(21);
-    this.btnUp = makeButton(this, 620, PANEL_Y + 10, 200, 60, 'Melhorar', () => this.upgradeSel(), { color: 0x2f6f4f, font: 17 });
-    this.btnSell = makeButton(this, 830, PANEL_Y + 10, 130, 60, 'Vender', () => this.sellSel(), { color: 0x7a2f2f, font: 17 });
-    this.btnTarget = makeButton(this, 970, PANEL_Y + 10, 170, 60, 'Alvo', () => { if (this.selTower) { this.sim.cycleTargeting(this.selTower); Sfx.play('click'); } }, { font: 16 });
-    this.towerUi.push(this.txtTower);
-    [this.btnUp, this.btnSell, this.btnTarget].forEach((b) => b.c.setDepth(21)); this.txtTower.setDepth(21);
+    // texto informativo: ao lado dos cartões (se couber) ou faixa sobre o campo
+    const room = L.sw - (cardsEnd + 20);
+    this.infoBanner = L.wide || room < 220;
+    if (this.infoBanner) {
+      this.txtInfo = reg(this.add.text(L.gx + 8, L.gy + WORLD_H * L.k - 8, '', { fontFamily: FONT, fontSize: '14px', color: '#e6eefc', wordWrap: { width: Math.min(420, WORLD_W * L.k - 20) }, lineSpacing: 2, backgroundColor: 'rgba(8,12,20,0.82)', padding: { x: 9, y: 6 } }).setOrigin(0, 1).setDepth(19));
+    } else {
+      this.txtInfo = reg(this.add.text(cardsEnd + 16, L.py + 6, '', { fontFamily: FONT, fontSize: '14px', color: '#b9c6dd', wordWrap: { width: room - 10 }, lineSpacing: 1 }).setDepth(21));
+      this.buildUi.push(this.txtInfo);
+    }
+    // painel da torre selecionada
+    if (L.wide) {
+      const bw = L.pw - 14, bx = L.px + 7, yT = L.sh - 7 - bh, yS = yT - 6 - bh, yU = yS - 6 - bh;
+      this.txtTower = reg(this.add.text(L.px + 9, L.py + 8, '', { fontFamily: FONT, fontSize: '13px', color: '#f4efe0', lineSpacing: 4, wordWrap: { width: L.pw - 18 } }).setDepth(21));
+      this.btnUp = makeButton(this, bx, yU, bw, bh, 'Melhorar', () => this.upgradeSel(), { color: 0x2f6f4f, font: 15 });
+      this.btnSell = makeButton(this, bx, yS, bw, bh, 'Vender', () => this.sellSel(), { color: 0x7a2f2f, font: 15 });
+      this.btnTarget = makeButton(this, bx, yT, bw, bh, 'Alvo', () => this.cycleTarget(), { font: 14 });
+    } else {
+      const pbh = Math.min(bh + 8, L.ph - 14), by = L.py + (L.ph - pbh) / 2, ws = [Math.round(190 * u), Math.round(118 * u), Math.round(160 * u)];
+      let bx = L.sw - 10 - (ws[0] + ws[1] + ws[2] + 16);
+      this.txtTower = reg(this.add.text(16, L.py + 9, '', { fontFamily: FONT, fontSize: `${Math.round(16 * u)}px`, color: '#f4efe0', lineSpacing: 5, wordWrap: { width: bx - 28 } }).setDepth(21));
+      this.btnUp = makeButton(this, bx, by, ws[0], pbh, 'Melhorar', () => this.upgradeSel(), { color: 0x2f6f4f, font: 16 }); bx += ws[0] + 8;
+      this.btnSell = makeButton(this, bx, by, ws[1], pbh, 'Vender', () => this.sellSel(), { color: 0x7a2f2f, font: 16 }); bx += ws[1] + 8;
+      this.btnTarget = makeButton(this, bx, by, ws[2], pbh, 'Alvo', () => this.cycleTarget(), { font: 15 });
+    }
+    [this.btnUp, this.btnSell, this.btnTarget].forEach((b) => { b.c.setDepth(21); reg(b.c); });
+    this.lastPanel = '';
   }
 
+  private cycleTarget() { if (this.selTower) { this.sim.cycleTargeting(this.selTower); Sfx.play('click'); } }
+
   private showHint(msg: string) {
-    const c = this.add.container(W / 2, GRID_Y + ROWS * TILE - 56).setDepth(18);
-    const t = this.add.text(0, 0, msg, { fontFamily: FONT, fontSize: '18px', color: '#fff6d6', align: 'center', lineSpacing: 4 }).setOrigin(0.5);
-    const bg = this.add.graphics(); bg.fillStyle(0x000000, 0.62); bg.fillRoundedRect(-t.width / 2 - 18, -t.height / 2 - 10, t.width + 36, t.height + 20, 12);
+    this.hintMsg = msg;
+    const L = this.L, c = this.add.container(L.gx + (WORLD_W * L.k) / 2, L.gy + WORLD_H * L.k - 46 * L.k - 14).setDepth(18);
+    const t = this.add.text(0, 0, msg, { fontFamily: FONT, fontSize: '16px', color: '#fff6d6', align: 'center', lineSpacing: 3 }).setOrigin(0.5);
+    const bg = this.add.graphics(); bg.fillStyle(0x000000, 0.65); bg.fillRoundedRect(-t.width / 2 - 14, -t.height / 2 - 8, t.width + 28, t.height + 16, 12);
     c.add([bg, t]); this.hint = c;
   }
-  private dismissHint() { if (this.hint) { const h = this.hint; this.hint = undefined; this.tweens.add({ targets: h, alpha: 0, duration: 400, onComplete: () => h.destroy() }); } }
+  private dismissHint() { if (this.hint) { const h = this.hint; this.hint = undefined; this.hintMsg = ''; this.tweens.add({ targets: h, alpha: 0, duration: 400, onComplete: () => h.destroy() }); } }
 
   // ---------- Entrada ----------
   private tileAt(p: Phaser.Input.Pointer) {
-    if (p.y < GRID_Y || p.y >= GRID_Y + ROWS * TILE) return null;
-    const c = Math.floor(p.x / TILE), r = Math.floor((p.y - GRID_Y) / TILE);
-    return c >= 0 && c < COLS && r >= 0 && r < ROWS ? { c, r } : null;
+    const wp = this.cameras.main.getWorldPoint(p.x, p.y), L = this.L;
+    const lx = (wp.x - L.gx) / L.k, ly = (wp.y - L.gy) / L.k;
+    if (lx < 0 || ly < 0 || lx >= WORLD_W || ly >= WORLD_H) return null;
+    return { c: Math.floor(lx / TILE), r: Math.floor(ly / TILE) };
   }
   private onPointer(p: Phaser.Input.Pointer) {
     Sfx.init();
@@ -120,8 +206,7 @@ export class GameScene extends Phaser.Scene {
     const t = this.tileAt(p); this.hover = t;
     if (!t) return;
     if (this.castMode) {
-      const x = (t.c + 0.5) * TILE, y = (t.r + 0.5) * TILE;
-      if (this.sim.castLightning(x, y)) this.castMode = false; else Sfx.play('error');
+      if (this.sim.castLightning((t.c + 0.5) * TILE, (t.r + 0.5) * TILE)) this.castMode = false; else Sfx.play('error');
       return;
     }
     const tw = this.sim.towerAt(t.c, t.r);
@@ -153,7 +238,7 @@ export class GameScene extends Phaser.Scene {
 
   private tryBuild(id: TowerId, c: number, r: number, clearTile: boolean) {
     const cost = TOWERS[id].levels[0].cost;
-    if (this.sim.money < cost) { Sfx.play('error'); this.pop(this.sim.money < cost ? (c + 0.5) * TILE : 0, r * TILE, 'Faltam pedras espirituais', 0xff8a80); return; }
+    if (this.sim.money < cost) { Sfx.play('error'); this.pop((c + 0.5) * TILE, r * TILE, 'Faltam pedras espirituais', 0xff8a80); return; }
     const tw = this.sim.build(id, c, r);
     if (!tw) { Sfx.play('error'); return; }
     Sfx.play('build'); this.dismissHint();
@@ -179,19 +264,21 @@ export class GameScene extends Phaser.Scene {
 
   // ---------- Overlay (pausa / fim de fase) ----------
   private openOverlay(title: string, lines: string[], buttons: [string, () => void, number][], stars = -1) {
-    this.closeOverlay();
-    const dim = this.add.rectangle(0, 0, W, H, 0x000000, 0.62).setOrigin(0).setDepth(40).setInteractive();
-    const pw = 460, ph = 150 + (stars >= 0 ? 70 : 0) + lines.length * 28 + buttons.length * 58, px = (W - pw) / 2, py = (H - ph) / 2;
-    const g = this.add.graphics().setDepth(41); g.fillStyle(0x182236, 0.98); g.fillRoundedRect(px, py, pw, ph, 18); g.lineStyle(3, 0xffd54f, 0.8); g.strokeRoundedRect(px, py, pw, ph, 18);
-    const tt = this.add.text(W / 2, py + 48, title, { fontFamily: SERIF, fontSize: '42px', color: '#ffe9a8', fontStyle: 'bold' }).setOrigin(0.5).setDepth(42);
-    this.overlay.push(dim, g, tt);
-    let y = py + 96;
-    if (stars >= 0) { const sg = this.add.graphics().setDepth(42); for (let s = 0; s < 3; s++) drawStar(sg, W / 2 - 62 + s * 62, y + 24, 25, s < stars); this.overlay.push(sg); y += 66; }
-    for (const l of lines) { this.overlay.push(this.add.text(W / 2, y + 10, l, { fontFamily: FONT, fontSize: '19px', color: '#cdd7ea', align: 'center' }).setOrigin(0.5).setDepth(42)); y += 28; }
+    this.closeOverlay(); this.overlayArgs = [title, lines, buttons, stars];
+    const { w: sw, h: sh } = viewSize(this);
+    const dim = this.add.rectangle(0, 0, sw, sh, 0x000000, 0.62).setOrigin(0).setDepth(40).setInteractive();
+    const pw = 460, bh = 46, bg = 12, H0 = 84 + (stars >= 0 ? 66 : 0) + lines.length * 28 + 14 + buttons.length * (bh + bg) + 14;
+    const f = Math.min(1, (sh - 14) / H0, (sw - 20) / pw), cont = this.add.container(sw / 2, sh / 2).setDepth(41).setScale(f), top = -H0 / 2;
+    const g = this.add.graphics(); g.fillStyle(0x182236, 0.98); g.fillRoundedRect(-pw / 2, top, pw, H0, 18); g.lineStyle(3, 0xffd54f, 0.8); g.strokeRoundedRect(-pw / 2, top, pw, H0, 18);
+    cont.add([g, this.add.text(0, top + 46, title, { fontFamily: SERIF, fontSize: '40px', color: '#ffe9a8', fontStyle: 'bold' }).setOrigin(0.5)]);
+    let y = top + 90;
+    if (stars >= 0) { const sg = this.add.graphics(); for (let s = 0; s < 3; s++) drawStar(sg, -62 + s * 62, y + 22, 25, s < stars); cont.add(sg); y += 66; }
+    for (const l of lines) { cont.add(this.add.text(0, y + 8, l, { fontFamily: FONT, fontSize: '18px', color: '#cdd7ea', align: 'center' }).setOrigin(0.5)); y += 28; }
     y += 14;
-    for (const [label, cb, col] of buttons) { const b = makeButton(this, W / 2 - 150, y, 300, 46, label, cb, { color: col, font: 20 }); b.c.setDepth(43); this.overlay.push(b.c); y += 58; }
+    for (const [label, cb, col] of buttons) { const b = makeButton(this, -150, y, 300, bh, label, cb, { color: col, font: 20 }); cont.add(b.c); y += bh + bg; }
+    this.overlay.push(dim, cont);
   }
-  private closeOverlay() { for (const o of this.overlay) o.destroy(); this.overlay = []; }
+  private closeOverlay() { for (const o of this.overlay) o.destroy(); this.overlay = []; this.overlayArgs = null; }
 
   private finish(won: boolean) {
     this.modal = true; this.castMode = false;
@@ -199,11 +286,10 @@ export class GameScene extends Phaser.Scene {
       const lvl = this.sim.level;
       if (won) {
         Save.setStars(lvl.id, this.sim.stars); Sfx.play('win');
-        const next = this.levelIdx + 1 < LEVELS.length;
         const btns: [string, () => void, number][] = [];
-        if (next) btns.push(['Próxima fase', () => this.scene.restart({ level: this.levelIdx + 1 }), 0x2f6f4f]);
+        if (this.levelIdx + 1 < LEVELS.length) btns.push(['Próxima fase', () => this.scene.restart({ level: this.levelIdx + 1 }), 0x2f6f4f]);
         btns.push(['Jogar de novo', () => this.scene.restart({ level: this.levelIdx }), 0x3b4a63], ['Menu', () => this.scene.start('Menu'), 0x3b4a63]);
-        this.openOverlay('Vitória!', [`A Veia Espiritual está a salvo.`, `Vidas restantes: ${this.sim.lives}/${lvl.lives}`], btns, this.sim.stars);
+        this.openOverlay('Vitória!', ['A Veia Espiritual está a salvo.', `Vidas restantes: ${this.sim.lives}/${lvl.lives}`], btns, this.sim.stars);
       } else {
         Sfx.play('lose');
         this.openOverlay('A seita caiu…', ['Os demônios devoraram a Veia Espiritual.', 'Cultive novas estratégias e tente de novo.'], [['Tentar novamente', () => this.scene.restart({ level: this.levelIdx }), 0x2f6f4f], ['Menu', () => this.scene.start('Menu'), 0x3b4a63]], 0);
@@ -212,13 +298,16 @@ export class GameScene extends Phaser.Scene {
   }
 
   // ---------- Efeitos ----------
+  private toScreen(x: number, y: number) { return { x: this.L.gx + x * this.L.k, y: this.L.gy + y * this.L.k }; }
   private pop(x: number, y: number, s: string, color: number) {
-    const txt = this.add.text(x, y + GRID_Y, s, { fontFamily: FONT, fontSize: '19px', color: '#' + color.toString(16).padStart(6, '0'), fontStyle: 'bold', stroke: '#000000', strokeThickness: 4 }).setOrigin(0.5).setDepth(30);
-    this.tweens.add({ targets: txt, y: txt.y - 34, alpha: 0, duration: 900, ease: 'Cubic.easeOut', onComplete: () => txt.destroy() });
+    const p = this.toScreen(x, y);
+    const txt = this.add.text(clamp(p.x, 70, this.L.sw - 70), p.y, s, { fontFamily: FONT, fontSize: '17px', color: hex(color), fontStyle: 'bold', stroke: '#000000', strokeThickness: 4 }).setOrigin(0.5).setDepth(30);
+    this.tweens.add({ targets: txt, y: txt.y - 30, alpha: 0, duration: 900, ease: 'Cubic.easeOut', onComplete: () => txt.destroy() });
   }
   private banner(s: string, color = '#ffe9a8') {
-    const txt = this.add.text(W / 2, GRID_Y + 150, s, { fontFamily: SERIF, fontSize: '52px', color, fontStyle: 'bold', stroke: '#0b1220', strokeThickness: 8 }).setOrigin(0.5).setDepth(35).setAlpha(0);
-    this.tweens.add({ targets: txt, alpha: 1, y: txt.y - 12, duration: 350, yoyo: true, hold: 900, onComplete: () => txt.destroy() });
+    const L = this.L, fs = Math.round(clamp(52 * L.k * 1.1, 26, 52));
+    const txt = this.add.text(L.gx + (WORLD_W * L.k) / 2, L.gy + 140 * L.k, s, { fontFamily: SERIF, fontSize: `${fs}px`, color, fontStyle: 'bold', stroke: '#0b1220', strokeThickness: 7 }).setOrigin(0.5).setDepth(35).setAlpha(0);
+    this.tweens.add({ targets: txt, alpha: 1, y: txt.y - 10, duration: 350, yoyo: true, hold: 900, onComplete: () => txt.destroy() });
   }
   private onSpellFreeze() { Sfx.play('freeze'); this.fx.push({ k: 'frost', t: 0, dur: 0.9 }); }
   private bolt(pts: [number, number][], color: number, dur = 0.26, jag = 9): Fx {
@@ -241,7 +330,7 @@ export class GameScene extends Phaser.Scene {
         if (ev.type === 'boss') { this.cameras.main.shake(350, 0.008); Sfx.play('boom'); this.fx.push({ k: 'ring', x: ev.x, y: ev.y, r: 150, color: 0xff5252, t: 0, dur: 0.8 }); }
         break;
       }
-      case 'leak': Sfx.play('leak'); this.cameras.main.shake(180, 0.006); this.vignette = 1; this.pop(Math.min(ev.x, W - 40), Math.min(Math.max(ev.y, 40), ROWS * TILE - 20), `-${ev.dmg} vida`, 0xff5252); break;
+      case 'leak': Sfx.play('leak'); this.cameras.main.shake(180, 0.006); this.vignette = 1; this.pop(clamp(ev.x, 40, WORLD_W - 40), clamp(ev.y, 40, WORLD_H - 20), `-${ev.dmg} vida`, 0xff5252); break;
       case 'bolt': Sfx.play('bolt'); this.fx.push(this.bolt(ev.pts, 0xfff59d)); break;
       case 'splash': Sfx.play('boom'); this.fx.push({ k: 'ring', x: ev.x, y: ev.y, r: ev.r, color: 0xff8a50, t: 0, dur: 0.35 }); for (let i = 0; i < 5; i++) this.fx.push({ k: 'wisp', x: ev.x, y: ev.y, vx: (Math.random() - 0.5) * 90, vy: -20 - Math.random() * 40, color: 0xffa040, t: 0, dur: 0.5 }); break;
       case 'pulse': this.fx.push({ k: 'ring', x: ev.x, y: ev.y, r: ev.r, color: ev.color, t: 0, dur: 0.5 }); break;
@@ -252,8 +341,9 @@ export class GameScene extends Phaser.Scene {
       }
       case 'spell':
         if (ev.spell === 'lightning') {
-          Sfx.play('thunder'); this.cameras.main.shake(300, 0.01); this.fx.push({ k: 'column', x: ev.x, y: ev.y, r: SPELLS.lightning.radius, t: 0, dur: 0.6 });
-          this.fx.push(this.bolt([[ev.x + 20, -GRID_Y - 20], [ev.x, ev.y]], 0xffffff, 0.5, 26));
+          const top = -this.L.gy / this.L.k - 20;
+          Sfx.play('thunder'); this.cameras.main.shake(300, 0.01); this.fx.push({ k: 'column', x: ev.x, y: ev.y, r: SPELLS.lightning.radius, top, t: 0, dur: 0.6 });
+          this.fx.push(this.bolt([[ev.x + 20, top], [ev.x, ev.y]], 0xffffff, 0.5, 26));
         }
         break;
       case 'end': this.finish(ev.won); break;
@@ -276,23 +366,20 @@ export class GameScene extends Phaser.Scene {
   private draw(dt: number) {
     const now = this.time.now / 1000, s = this.sim;
     this.gSel.clear(); this.gTowers.clear(); this.gEnemies.clear(); this.gProj.clear(); this.gFx.clear();
-    // seleção e prévias de alcance
-    const rangeCircle = (x: number, y: number, r: number, color: number, a = 1) => { this.gSel.fillStyle(color, 0.1 * a); this.gSel.fillCircle(x, y, r); this.gSel.lineStyle(2, color, 0.6 * a); this.gSel.strokeCircle(x, y, r); };
+    const rangeCircle = (x: number, y: number, r: number, color: number, a = 1) => { this.gSel.fillStyle(color, 0.1 * a); this.gSel.fillCircle(x, y, r); this.gSel.lineStyle(2 / this.L.k, color, 0.6 * a); this.gSel.strokeCircle(x, y, r); };
     const target = this.selTile ?? (this.armed ? this.hover : null);
     if (target && s.inBounds(target.c, target.r)) {
       const ok = s.canBuild(target.c, target.r), x = (target.c + 0.5) * TILE, y = (target.r + 0.5) * TILE;
       this.gSel.fillStyle(ok ? 0x69f0ae : 0xff5252, 0.28); this.gSel.fillRoundedRect(target.c * TILE + 3, target.r * TILE + 3, TILE - 6, TILE - 6, 8);
       const id = this.armed ?? this.infoType; if (id && ok) rangeCircle(x, y, TOWERS[id].levels[0].range * TILE, TOWERS[id].color);
-    } else if (this.hover && !this.armed && !this.castMode && this.hover.c >= 0 && s.canBuild(this.hover.c, this.hover.r)) {
+    } else if (this.hover && !this.armed && !this.castMode && s.canBuild(this.hover.c, this.hover.r)) {
       this.gSel.lineStyle(2, 0xffffff, 0.25); this.gSel.strokeRoundedRect(this.hover.c * TILE + 4, this.hover.r * TILE + 4, TILE - 8, TILE - 8, 8);
     }
     if (this.selTower && s.towers.includes(this.selTower)) {
       const t = this.selTower, def = TOWERS[t.type]; rangeCircle(t.x, t.y, def.levels[t.level].range * TILE, def.color);
       if (t.level < 2) { this.gSel.lineStyle(1.5, 0xffd54f, 0.35); this.gSel.strokeCircle(t.x, t.y, def.levels[t.level + 1].range * TILE); }
     } else if (this.selTower) this.selTower = null;
-    if (this.castMode && this.hover) {
-      const x = (this.hover.c + 0.5) * TILE, y = (this.hover.r + 0.5) * TILE; rangeCircle(x, y, SPELLS.lightning.radius, 0xfff176);
-    }
+    if (this.castMode && this.hover) rangeCircle((this.hover.c + 0.5) * TILE, (this.hover.r + 0.5) * TILE, SPELLS.lightning.radius, 0xfff176);
     for (const t of s.towers) drawTower(this.gTowers, t, now, t === this.selTower);
     for (const e of [...s.enemies].sort((a, b) => a.y - b.y)) drawEnemy(this.gEnemies, e, now, s.time < e.slowUntil && e.slowFactor > 0.05);
     for (const e of s.enemies) drawHpBar(this.gEnemies, e);
@@ -305,7 +392,6 @@ export class GameScene extends Phaser.Scene {
         this.gProj.fillStyle(0xff7043, 0.3); this.gProj.fillCircle(p.x, p.y, 15); this.gProj.fillStyle(0xff9e40, 1); this.gProj.fillCircle(p.x, p.y, 8); this.gProj.fillStyle(0xfff3b0, 1); this.gProj.fillCircle(p.x, p.y, 4);
       }
     }
-    // efeitos
     const g = this.gFx;
     for (const f of this.fx) {
       f.t += dt; const p = Math.min(1, f.t / f.dur), inv = 1 - p;
@@ -314,58 +400,60 @@ export class GameScene extends Phaser.Scene {
         case 'bolt': g.lineStyle(9, f.color, 0.25 * inv); g.strokePoints(f.pts.map(([x, y]) => ({ x, y })), false); g.lineStyle(3, 0xffffff, inv); g.strokePoints(f.pts.map(([x, y]) => ({ x, y })), false); break;
         case 'wisp': f.x += f.vx * dt; f.y += f.vy * dt; g.fillStyle(f.color, 0.8 * inv); g.fillCircle(f.x, f.y, 4 * inv + 1); break;
         case 'spark': g.fillStyle(f.color, inv); g.fillCircle(f.x, f.y, 3 + p * 7); g.lineStyle(2, 0xffffff, inv * 0.8); g.strokeCircle(f.x, f.y, 2 + p * 9); break;
-        case 'column': g.fillStyle(0xffffff, 0.8 * inv); g.fillRect(f.x - 26 * inv - 4, -GRID_Y, 52 * inv + 8, f.y + GRID_Y); g.fillStyle(0xfff176, 0.35 * inv); g.fillCircle(f.x, f.y, f.r * (0.6 + 0.4 * p)); g.lineStyle(4, 0xfff176, inv); g.strokeCircle(f.x, f.y, f.r); break;
-        case 'frost': g.fillStyle(0x80d8ff, 0.3 * inv); g.fillRect(0, 0, COLS * TILE, ROWS * TILE); g.lineStyle(6, 0xe1f5fe, inv); g.strokeCircle(COLS * TILE / 2, ROWS * TILE / 2, p * 700); break;
+        case 'column': g.fillStyle(0xffffff, 0.8 * inv); g.fillRect(f.x - 26 * inv - 4, f.top, 52 * inv + 8, f.y - f.top); g.fillStyle(0xfff176, 0.35 * inv); g.fillCircle(f.x, f.y, f.r * (0.6 + 0.4 * p)); g.lineStyle(4, 0xfff176, inv); g.strokeCircle(f.x, f.y, f.r); break;
+        case 'frost': g.fillStyle(0x80d8ff, 0.3 * inv); g.fillRect(0, 0, WORLD_W, WORLD_H); g.lineStyle(6, 0xe1f5fe, inv); g.strokeCircle(WORLD_W / 2, WORLD_H / 2, p * 700); break;
       }
     }
     this.fx = this.fx.filter((f) => f.t < f.dur);
-    if (this.vignette > 0) { this.vignette = Math.max(0, this.vignette - dt * 2.2 - 0.004); g.lineStyle(26, 0xff1744, this.vignette * 0.55); g.strokeRect(0, 0, COLS * TILE, ROWS * TILE); }
-    // pré-visualização da magia
-    if (this.castMode) { g.fillStyle(0x000000, 0.0); }
+    if (this.vignette > 0) { this.vignette = Math.max(0, this.vignette - dt * 2.2 - 0.004); g.lineStyle(26, 0xff1744, this.vignette * 0.55); g.strokeRect(0, 0, WORLD_W, WORLD_H); }
   }
 
   private refreshUi() {
-    const s = this.sim;
+    const s = this.sim, L = this.L;
     this.txtStones.setText(String(s.money)); this.txtLives.setText(String(s.lives));
     const shown = Math.min(s.wavesStarted, s.totalWaves);
-    this.txtWave.setText(`Onda ${shown}/${s.totalWaves}\n${s.allWavesStarted ? 'Última onda!' : `próxima em ${Math.max(0, Math.ceil(s.countdown))}s`}`);
-    this.btnCall.setText(s.allWavesStarted ? 'Última onda' : `${s.wavesStarted === 0 ? 'Iniciar' : 'Chamar'} onda  +${Math.floor(s.countdown * 1.5)}◆`);
+    this.txtWave.setText(`Onda ${shown}/${s.totalWaves}\n${s.allWavesStarted ? 'Última!' : `próx. ${Math.max(0, Math.ceil(s.countdown))}s`}`);
+    this.btnCall.setText(s.allWavesStarted ? 'Última onda' : `${s.wavesStarted === 0 ? 'Iniciar' : 'Chamar'} +${Math.floor(s.countdown * 1.5)}◆`);
     this.btnCall.setEnabled(!s.allWavesStarted && !this.modal);
     this.btnLightning.setEnabled(s.spellCd.lightning <= 0); this.btnLightning.setActive(this.castMode); this.btnLightning.setProgress(s.spellCd.lightning / SPELLS.lightning.cooldown);
     this.btnFreeze.setEnabled(s.spellCd.freeze <= 0); this.btnFreeze.setProgress(s.spellCd.freeze / SPELLS.freeze.cooldown);
     this.btnLightning.setText(s.spellCd.lightning > 0 ? `${Math.ceil(s.spellCd.lightning)}s` : 'Tribulação'); this.btnFreeze.setText(s.spellCd.freeze > 0 ? `${Math.ceil(s.spellCd.freeze)}s` : 'Selo Gélido');
     this.btnSpeed.setText(`▶ ${this.speed}x`);
-    // painel inferior: construção x torre selecionada
     const showTower = !!this.selTower && !this.selTile;
-    const sig = `${showTower}|${this.selTower?.uid}|${this.selTower?.level}|${this.selTower?.targeting}|${s.money >= (this.selTower ? s.upgradeCost(this.selTower) ?? 1e9 : 0)}|${this.armed}|${this.infoType}|${this.castMode}`;
+    const sig = `${showTower}|${this.selTower?.uid}|${this.selTower?.level}|${this.selTower?.targeting}|${s.money >= (this.selTower ? s.upgradeCost(this.selTower) ?? 1e9 : 0)}|${this.armed}|${this.infoType}|${this.castMode}|${L.sw}`;
     for (const o of this.buildUi) (o as unknown as Phaser.GameObjects.Components.Visible).setVisible(!showTower);
-    for (const o of this.towerUi) (o as unknown as Phaser.GameObjects.Components.Visible).setVisible(showTower);
+    this.txtTower.setVisible(showTower);
     const hasTarget = showTower && !!this.selTower && TOWERS[this.selTower.type].kind !== 'aura';
     this.btnUp.setVisible(showTower); this.btnSell.setVisible(showTower); this.btnTarget.setVisible(hasTarget);
     for (const cd of this.cards) {
       const def = TOWERS[cd.id], can = s.money >= def.levels[0].cost, armed = this.armed === cd.id;
       cd.cost.setColor(can ? '#8ff0ff' : '#ff8a80'); cd.c.setAlpha(can ? 1 : 0.62);
-      cd.bg.clear(); cd.bg.fillStyle(0x000000, 0.35); cd.bg.fillRoundedRect(0, 3, 150, 68, 10); cd.bg.fillStyle(armed ? 0x4a4120 : 0x243047, 1); cd.bg.fillRoundedRect(0, 0, 150, 68, 10);
-      cd.bg.lineStyle(armed ? 3 : 2, armed ? 0xffd54f : def.color, armed ? 1 : 0.5); cd.bg.strokeRoundedRect(0, 0, 150, 68, 10);
+      cd.bg.clear(); cd.bg.fillStyle(0x000000, 0.35); cd.bg.fillRoundedRect(0, 3, cd.cw, cd.ch, 10); cd.bg.fillStyle(armed ? 0x4a4120 : 0x243047, 1); cd.bg.fillRoundedRect(0, 0, cd.cw, cd.ch, 10);
+      cd.bg.lineStyle(armed ? 3 : 2, armed ? 0xffd54f : def.color, armed ? 1 : 0.5); cd.bg.strokeRoundedRect(0, 0, cd.cw, cd.ch, 10);
     }
-    if (sig === this.lastPanel) return; this.lastPanel = sig;
+    if (sig === this.lastPanel) { if (this.infoBanner) this.txtInfo.setVisible(!showTower && this.txtInfo.text !== ''); return; }
+    this.lastPanel = sig;
     if (!showTower) {
-      const id = this.armed ?? this.infoType;
-      if (this.castMode) this.txtInfo.setText('Tribulação Celestial\nToque no campo para invocar um raio devastador em área.');
-      else if (id) { const d = TOWERS[id], L = d.levels[0]; this.txtInfo.setText(`${d.name} — ${ROLE[id]}\n${d.kind === 'aura' ? `Bônus +${Math.round(L.extra * 100)}% dano` : `Dano ${L.dmg} · Alcance ${L.range} · ${(1 / L.cooldown).toFixed(1)}/s`}\n${d.desc}`); }
-      else this.txtInfo.setText('Toque num espaço livre e escolha uma torre.\nToque numa torre para melhorá-la ou vendê-la.');
+      const id = this.armed ?? this.infoType; let info = '';
+      if (this.castMode) info = 'Tribulação Celestial — toque no campo para invocar um raio devastador em área.';
+      else if (this.armed || (id && !this.infoBanner)) { const d = TOWERS[id!], Lv = d.levels[0]; info = `${d.name} — ${ROLE[id!]}\n${d.kind === 'aura' ? `Bônus +${Math.round(Lv.extra * 100)}% dano` : `Dano ${Lv.dmg} · Alcance ${Lv.range} · ${(1 / Lv.cooldown).toFixed(1)}/s`}\n${d.desc}`; }
+      else if (!this.infoBanner) info = 'Toque num espaço livre e escolha uma torre.\nToque numa torre para melhorá-la ou vendê-la.';
+      this.txtInfo.setText(info); this.txtInfo.setVisible(info !== '');
     } else if (this.selTower) {
-      const t = this.selTower, def = TOWERS[t.type], L = def.levels[t.level], N = def.levels[t.level + 1];
+      this.txtInfo.setVisible(false);
+      const t = this.selTower, def = TOWERS[t.type], Lv = def.levels[t.level], N = def.levels[t.level + 1];
       const stat = (cur: number, nxt: number | undefined, f = (v: number) => String(v)) => (nxt !== undefined && nxt !== cur ? `${f(cur)} → ${f(nxt)}` : f(cur));
-      const lines = def.kind === 'aura'
-        ? [`Bônus de dano  +${stat(Math.round(L.extra * 100), N && Math.round(N.extra * 100))}% · Alcance ${stat(L.range, N?.range, (v) => v.toFixed(1))}`]
-        : [`Dano ${stat(L.dmg, N?.dmg)} · Alcance ${stat(L.range, N?.range, (v) => v.toFixed(1))} · Vel. ${stat(+(1 / L.cooldown).toFixed(1), N && +(1 / N.cooldown).toFixed(1))}/s${t.buff > 0 ? `   (+${Math.round(t.buff * 100)}% aura)` : ''}`];
-      if (def.kind === 'chain') lines.push(`Saltos ${stat(L.extra, N?.extra)}`); else if (def.kind === 'slow') lines.push(`Lentidão ${stat(Math.round(L.extra * 100), N && Math.round(N.extra * 100))}%`); else if (def.kind === 'aoe') lines.push(`Raio ${stat(L.extra, N?.extra)} tiles`);
-      this.txtTower.setText(`${def.glyph}  ${def.name} — Nível ${t.level + 1}/3\n${lines.join('\n')}`);
+      const f1 = (v: number) => v.toFixed(1), rate = (l?: typeof Lv) => (l ? +(1 / l.cooldown).toFixed(1) : undefined);
+      const parts: string[] = [];
+      if (def.kind === 'aura') parts.push(`Bônus +${stat(Math.round(Lv.extra * 100), N && Math.round(N.extra * 100))}%`, `Alcance ${stat(Lv.range, N?.range, f1)}`);
+      else {
+        parts.push(`Dano ${stat(Lv.dmg, N?.dmg)}${t.buff > 0 ? ` (+${Math.round(t.buff * 100)}%)` : ''}`, `Alcance ${stat(Lv.range, N?.range, f1)}`, `Vel. ${stat(rate(Lv)!, rate(N), f1)}/s`);
+        if (def.kind === 'chain') parts.push(`Saltos ${stat(Lv.extra, N?.extra)}`); else if (def.kind === 'slow') parts.push(`Lentidão ${stat(Math.round(Lv.extra * 100), N && Math.round(N.extra * 100))}%`); else if (def.kind === 'aoe') parts.push(`Raio ${stat(Lv.extra, N?.extra, f1)} tiles`);
+      }
+      this.txtTower.setText(L.wide ? `${def.glyph}  ${def.name}\nNível ${t.level + 1}/3\n${parts.join('\n')}` : `${def.glyph}  ${def.name} — Nível ${t.level + 1}/3\n${parts.join(' · ')}`);
       const uc = s.upgradeCost(t);
       this.btnUp.setText(uc === null ? 'Nível máximo' : `Melhorar  ◆ ${uc}`); this.btnUp.setEnabled(uc !== null && s.money >= uc);
-      this.btnSell.setText(`Vender  +${s.sellValue(t)}`);
-      this.btnTarget.setText(`Alvo: ${TARGET_LABEL[t.targeting]}`);
+      this.btnSell.setText(`Vender  +${s.sellValue(t)}`); this.btnTarget.setText(`Alvo: ${TARGET_LABEL[t.targeting]}`);
     }
   }
 }

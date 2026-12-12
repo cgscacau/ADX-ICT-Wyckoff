@@ -27,15 +27,24 @@ Atalhos (desktop): `1-5` torres · `N` chamar onda · `F` velocidade · `Q` Trib
 | `src/scenes/` | `MenuScene` (seleção de fases/estrelas) e `GameScene` (jogo, HUD, painéis). |
 | `scripts/balance-sim.ts` | Bots com 5 perfis de estratégia jogam cada fase N vezes e reportam vitórias/vidas/onda. |
 
-## Estado atual (v0.1 — fatia vertical)
+## Estado atual (v0.2 — fatia vertical)
 
 - 3 fases (10/12/14 ondas), 5 torres com 3 níveis, 5 inimigos + chefe, 2 magias.
 - Estrelas por fase com desbloqueio sequencial (salvo em `localStorage`).
 - Alvo da torre (primeiro/mais forte/mais fraco), vender, melhorar, velocidade 1x–3x, pausa.
 
+## Layout responsivo (v0.2)
+
+- O canvas usa o tamanho real da tela em **pontos CSS** e renderiza em alta densidade (`src/view.ts`: zoom de câmera = `devicePixelRatio`, texto com `resolution` injetada) — nítido em iPhone/iPad retina.
+- **Telas largas (≥ 1.7:1, ex.: iPhone em paisagem):** HUD fina no topo, painel de torres/melhorias na lateral direita, campo ocupando o resto.
+- **Telas ~4:3 (iPad) e desktop:** HUD no topo e painel na parte inferior.
+- Todos os botões têm altura ≥ 44 pt; overlays (pausa/fim de fase) se escalam para caber em telas baixas.
+- Respeita *safe areas* do iPhone (`env(safe-area-inset-*)` em `index.html`).
+- Armadilha conhecida do Phaser: `Container` tem origem implícita 0.5, então a área de toque (`setInteractive`) deve ser deslocada em `(w/2, h/2)` — já tratado em `ui/widgets.ts`.
+
 ## Roadmap
 
-1. **Layout responsivo para iPhone** (alvos de toque ≥ 44 pt; HUD/painel sobrepostos ao campo em telas largas).
+1. ~~Layout responsivo para iPhone~~ ✅ feito na v0.2 (ver abaixo).
 2. Mais conteúdo: mundos 2–5, novos inimigos (curandeiro, voador, escudo), torres especiais, modo infinito, desafio diário.
 3. Evolução das torres com ramificações (A/B) e "heróis" cultivadores com habilidades.
 4. Capacitor + iOS: haptics, Game Center, iCloud, **compra única "Jogo completo" (StoreKit 2)** — Mundo 1 grátis.

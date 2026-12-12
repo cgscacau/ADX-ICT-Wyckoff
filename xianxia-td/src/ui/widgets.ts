@@ -15,7 +15,8 @@ export function makeButton(scene: Phaser.Scene, x: number, y: number, w: number,
   const label = scene.add.text(w / 2, h / 2, text, { fontFamily: FONT, fontSize: `${o.font ?? 18}px`, color: '#f4f1e8', fontStyle: 'bold', align: 'center', wordWrap: { width: w - 8 } }).setOrigin(0.5);
   c.add([bg, label]);
   let enabled = true, active = false, pressed = false, progress = 0, vis = true;
-  const hit = new Phaser.Geom.Rectangle(0, 0, w, h);
+  // Container tem origem implícita 0.5: a área de toque precisa ser deslocada em (w/2, h/2) para cobrir 0..w, 0..h.
+  const hit = new Phaser.Geom.Rectangle(w / 2, h / 2, w, h);
   const paint = () => {
     bg.clear();
     bg.fillStyle(0x000000, 0.35); bg.fillRoundedRect(0, 3, w, h, 10);
