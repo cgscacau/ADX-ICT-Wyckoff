@@ -111,7 +111,7 @@ export function buildFigure(type: TowerId, level: number, col: number): Figure {
   const g = new THREE.Group(); g.position.y = 0.27; g.scale.setScalar(0.92);
   let yaw = 0, last = 0, ready = false, upd: (tw: Tower, now: number, dt: number) => void = () => {};
   let h: Human;
-  const aura = (c: number, size: number, y: number) => { const s = glowSprite(c, size, 0.4); s.position.y = y; g.add(s); return s; };
+  const aura = (c: number, size: number, y: number) => { const s = glowSprite(c, size, 0.2); s.position.y = y; g.add(s); return s; };
 
   if (type === 'sword') { // 剑仙: o imortal da espada
     h = human({ robe: 0xeaf6ff, trim: 0x4fb8e8, hair: 0x14181f, style: 'topknot', sleeve: 0xf6fbff });
@@ -203,7 +203,7 @@ export function buildFigure(type: TowerId, level: number, col: number): Figure {
 
   // decoração por nível: auréola e aura reforçadas
   if (level >= 1 && type !== 'array') { const ha = new THREE.Group(); ha.position.set(-0.14, 1.15, 0); ha.rotation.y = Math.PI / 2; ha.add(mesh(tor(0.2, 0.012, 6, 32), glow(0xfff2a8, 0.9), 0, 0, 0)); ha.add(glowSprite(0xfff2a8, 0.55, 0.3)); g.add(ha); }
-  if (level >= 2) { const s = glowSprite(col, 2.3, 0.28); s.position.y = 0.9; g.add(s); }
+  if (level >= 2) { const s = glowSprite(col, 2.0, 0.12); s.position.y = 0.9; g.add(s); }
 
   return {
     group: g,

@@ -152,7 +152,7 @@ export class World3D {
 
     const th = sim.level.theme, id = sim.level.id;
     const sky = [0x1b2a3f, 0x1c1834, 0x3a1f1c][id - 1] ?? 0x1b2a3f;
-    this.scene.background = new THREE.Color(sky); this.scene.fog = new THREE.Fog(sky, 22, 60);
+    this.scene.background = new THREE.Color(sky); this.scene.fog = new THREE.Fog(sky, 38, 95);
     this.scene.add(new THREE.HemisphereLight([0x9ec9ff, 0xb9a8ff, 0xffb089][id - 1] ?? 0x9ec9ff, 0x2a2f1f, 1.15));
     this.sun = new THREE.DirectionalLight([0xfff0d0, 0xd8d0ff, 0xffd2a8][id - 1] ?? 0xfff0d0, 2.4);
     this.sun.position.set(this.target.x - 6, 15, this.target.z + 8); this.sun.target.position.copy(this.target); this.scene.add(this.sun, this.sun.target);
@@ -199,7 +199,7 @@ export class World3D {
     });
     tex.anisotropy = 8; tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
     const painted = mapImage(sim.level.id); // mapa pintado (imagem) substitui o chão procedural
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(COLS, ROWS), painted ? new THREE.MeshStandardMaterial({ map: painted.tex, roughness: 1, color: 0xdddddd }) : new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 }));
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(COLS, ROWS), painted ? new THREE.MeshStandardMaterial({ map: painted.tex, roughness: 1, color: 0x707070, emissive: 0xffffff, emissiveMap: painted.tex, emissiveIntensity: 0.7 }) : new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 }));
     ground.rotation.x = -Math.PI / 2; ground.position.set(COLS / 2, 0, ROWS / 2); ground.receiveShadow = true; this.scene.add(ground);
     const outer = new THREE.Mesh(new THREE.PlaneGeometry(140, 100), new THREE.MeshStandardMaterial({ color: bright(th.ground, 1.25), roughness: 1 }));
     outer.rotation.x = -Math.PI / 2; outer.position.set(COLS / 2, -0.03, ROWS / 2 - 8); outer.receiveShadow = true; this.scene.add(outer);
@@ -268,7 +268,7 @@ export class World3D {
     const N = 140, pos = new Float32Array(N * 3); for (let i = 0; i < N; i++) { pos[i * 3] = R() * COLS; pos[i * 3 + 1] = 0.3 + R() * 3; pos[i * 3 + 2] = R() * ROWS - 1; }
     const pg2 = new THREE.BufferGeometry(); pg2.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     this.motes = new THREE.Points(pg2, new THREE.PointsMaterial({ map: glowTexture(), color: th.accent, size: 0.16, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false })); this.scene.add(this.motes);
-    for (let i = 0; i < 9; i++) { const m = glowSprite(0xdfe9ff, 9 + R() * 5, 0.07); m.position.set(R() * COLS, 0.5 + R() * 0.6, R() * ROWS - 2); this.scene.add(m); this.mists.push(m); }
+    for (let i = 0; i < 9; i++) { const m = glowSprite(0xdfe9ff, 9 + R() * 5, painted ? 0.025 : 0.07); m.position.set(R() * COLS, 0.5 + R() * 0.6, R() * ROWS - 2); this.scene.add(m); this.mists.push(m); }
   }
 
   // ----- câmera / tela -----
@@ -424,7 +424,7 @@ export class World3D {
     if (this.fxOn) {
       if (!this.composer) {
         const c = new EffectComposer(this.renderer); c.addPass(new RenderPass(this.scene, this.camera));
-        c.addPass(new UnrealBloomPass(new THREE.Vector2(a.w, a.h), 0.32, 0.45, 1.5)); c.addPass(new OutputPass()); this.composer = c;
+        c.addPass(new UnrealBloomPass(new THREE.Vector2(a.w, a.h), 0.4, 0.4, 2.4)); c.addPass(new OutputPass()); this.composer = c;
       }
       if (this.composerDirty) { this.composer.setPixelRatio(this.renderer.getPixelRatio()); this.composer.setSize(a.w, a.h); this.composerDirty = false; }
       this.composer.render(dt);

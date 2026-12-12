@@ -1,0 +1,16 @@
+{
+ "maps": {
+  "1": {
+   "url": "map1.jpg",
+   "hidePath": true
+  },
+  "2": {
+   "url": "map2.jpg",
+   "hidePath": true
+  },
+  "3": {
+   "url": "map3.jpg",
+   "hidePath": true
+  }
+ }
+}
