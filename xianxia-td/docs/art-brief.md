@@ -45,3 +45,13 @@ Peça **malha limpa** e baixe com **~10k faces** (retopologia automática); expo
 
 ## Alternativa: encomenda
 Peça a um artista 3D (ArtStation, Fiverr, comunidades de donghua): 5 torres + 5 inimigos, com este brief, rig simples e 1 clipe de idle/walk. Ordem de grandeza: algumas centenas de dólares por personagem de qualidade de jogo mobile.
+
+## Mapas pintados (chão em imagem, estilo da referência)
+Cada fase pode usar uma **imagem única vista de cima** como chão. No `manifest.json`:
+```json
+{ "maps": { "1": { "url": "map1.jpg", "hidePath": true } } }
+```
+- A chave é o número da fase (1, 2, 3). Arquivo em `public/models/`.
+- A imagem cobre o tabuleiro de **18×9 tiles**: use proporção **2:1** (ex.: 3600×1800 ou 2048×1024), JPG/WebP.
+- `hidePath: true` (padrão) esconde as lajes 3D da trilha — então **pinte a trilha na imagem** seguindo o caminho da fase (veja `LEVELS` em `src/core/data.ts`); `false` mantém as lajes por cima.
+- Prompt sugerido: *"top-down orthographic view of an ancient Chinese mountain battlefield, winding stone road, pine forest, pagodas, mist, snow, painterly xianxia game map, 2:1, no UI"*. Desenhe o caminho no tabuleiro (grade 18×9) como guia de composição/ControlNet.

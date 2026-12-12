@@ -12,7 +12,7 @@ export interface ViewState {
 }
 interface Area { x: number; y: number; w: number; h: number }
 
-import { instantiate } from './models';
+import { instantiate, mapImage } from './models';
 import { buildFigure, human, makeSword, ribbon } from './characters';
 import { talisman, std, glow, geo, mesh, box, cyl, cone, sph, ico, tor, glowTexture, glowSprite, canvasTex, hex, rng } from './gfx';
 
@@ -191,7 +191,8 @@ export class World3D {
       }
     });
     tex.anisotropy = 8; tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(COLS, ROWS), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 }));
+    const painted = mapImage(sim.level.id); // mapa pintado (imagem) substitui o chão procedural
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(COLS, ROWS), painted ? new THREE.MeshStandardMaterial({ map: painted.tex, roughness: 1, color: 0xdddddd }) : new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 }));
     ground.rotation.x = -Math.PI / 2; ground.position.set(COLS / 2, 0, ROWS / 2); ground.receiveShadow = true; this.scene.add(ground);
     const outer = new THREE.Mesh(new THREE.PlaneGeometry(140, 100), new THREE.MeshStandardMaterial({ color: bright(th.ground, 1.25), roughness: 1 }));
     outer.rotation.x = -Math.PI / 2; outer.position.set(COLS / 2, -0.03, ROWS / 2 - 8); outer.receiveShadow = true; this.scene.add(outer);
@@ -206,7 +207,7 @@ export class World3D {
     const slabs = new THREE.InstancedMesh(box(0.98, 0.13, 0.98), new THREE.MeshStandardMaterial({ map: cobble, color: 0xffffff, roughness: 0.9 }), tiles.length);
     const m4 = new THREE.Matrix4(), col = new THREE.Color();
     tiles.forEach(([c, r], i) => { m4.makeTranslation(c + 0.5, 0.065, r + 0.5); slabs.setMatrixAt(i, m4); col.setHex(th.path).multiplyScalar(1.15 + (R() - 0.5) * 0.3); slabs.setColorAt(i, col); });
-    slabs.castShadow = false; slabs.receiveShadow = true; this.scene.add(slabs);
+    slabs.castShadow = false; slabs.receiveShadow = true; if (!(painted && painted.hidePath)) this.scene.add(slabs);
 
     // decoração (bloqueia construção) + cenário ao redor
     const pine = (x: number, z: number, s: number) => {
@@ -306,6 +307,19 @@ export class World3D {
     const s = glowSprite(color, size, op); s.position.set(x, y, z); const m = s.material as THREE.SpriteMaterial;
     this.addFx(s, dur, (p, dt) => { s.position.x += vx * dt; s.position.y += vy * dt; s.position.z += vz * dt; m.opacity = op * (1 - p); s.scale.setScalar(size * (1 - p * 0.5)); }, [m]);
   }
+  private smoke(x: number, z: number, size: number, dur: number, dark = 0.35) {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0x2a2623, transparent: true, opacity: dark, depthWrite: false })); s.position.set(x, 0.3, z); const m = s.material as THREE.SpriteMaterial;
+    const vx = (Math.random() - 0.5) * 0.5, vz = (Math.random() - 0.5) * 0.5;
+    this.addFx(s, dur, (p, dt) => { s.position.x += vx * dt; s.position.z += vz * dt; s.position.y += 0.7 * dt; m.opacity = dark * (1 - p); s.scale.setScalar(size * (0.5 + p)); }, [m]);
+  }
+  private explosion(sx: number, sy: number, r: number) {
+    const x = sx * U, z = sy * U; this.spark(x, 0.5, z, 0xffffff, r * 1.3, 0.16, 0, 0, 0, 1); this.spark(x, 0.5, z, 0xffb74d, r * 2.8, 0.45, 0, 0.3, 0, 0.9);
+    this.spark(x, 0.9, z, 0xff6a2a, r * 2.0, 0.65, 0, 0.9, 0, 0.8);
+    for (let i = 0; i < 10; i++) this.spark(x, 0.3, z, i % 2 ? 0xffa040 : 0xffe082, 0.2 + Math.random() * 0.15, 0.6 + Math.random() * 0.5, (Math.random() - 0.5) * 4, 1.5 + Math.random() * 2.5, (Math.random() - 0.5) * 4, 1);
+    for (let i = 0; i < 5; i++) this.smoke(x + (Math.random() - 0.5) * 0.4, z + (Math.random() - 0.5) * 0.4, r * 2.2, 1.4 + Math.random() * 0.8);
+    const sc = new THREE.Mesh(geo('circ1', () => new THREE.CircleGeometry(1, 20)), new THREE.MeshBasicMaterial({ color: 0x0b0806, transparent: true, opacity: 0.45, depthWrite: false })); // marca de queimado
+    sc.rotation.x = -Math.PI / 2; sc.position.set(x, 0.045, z); sc.scale.setScalar(r * 0.8); sc.renderOrder = 1; this.addFx(sc, 3.5, (p) => { (sc.material as THREE.MeshBasicMaterial).opacity = 0.45 * (1 - p); }, [sc.material as THREE.Material]);
+  }
   private boltFx(pts: [number, number][], color: number, dur: number, jag: number, y: number) {
     const v: THREE.Vector3[] = [new THREE.Vector3(pts[0][0] * U, y, pts[0][1] * U)];
     for (let i = 1; i < pts.length; i++) { const a = v[v.length - 1], b = new THREE.Vector3(pts[i][0] * U, y, pts[i][1] * U); for (let j = 1; j <= 5; j++) { const f = j / 5; v.push(new THREE.Vector3(a.x + (b.x - a.x) * f + (j < 5 ? (Math.random() - 0.5) * jag : 0), a.y + (b.y - a.y) * f + (j < 5 ? (Math.random() - 0.5) * jag * 0.6 : 0), a.z + (b.z - a.z) * f + (j < 5 ? (Math.random() - 0.5) * jag : 0))); } }
@@ -322,13 +336,13 @@ export class World3D {
       case 'death': {
         const n = ev.type === 'boss' ? 18 : 4, c = ENEMIES[ev.type].color;
         for (let i = 0; i < n; i++) this.spark(ev.x * U, 0.4, ev.y * U, c, 0.3 + Math.random() * 0.2, 0.7 + Math.random() * 0.5, (Math.random() - 0.5) * 1.2, 0.8 + Math.random() * 1.2, (Math.random() - 0.5) * 1.2, 0.9);
-        if (ev.type === 'boss') { this.ring(ev.x, ev.y, 150, 0xff5252, 0.8); this.shake(0.22, 0.4); this.spark(ev.x * U, 0.8, ev.y * U, 0xff8a80, 4, 0.5); }
+        if (ev.type === 'boss') { this.explosion(ev.x, ev.y, 1.6); this.ring(ev.x, ev.y, 150, 0xff5252, 0.8); this.shake(0.22, 0.4); this.spark(ev.x * U, 0.8, ev.y * U, 0xff8a80, 4, 0.5); }
         break;
       }
       case 'leak': this.shake(0.12, 0.2); break;
       case 'bolt': this.boltFx(ev.pts, 0xfff176, 0.28, 0.22, 0.75); break;
       case 'splash': {
-        this.ring(ev.x, ev.y, ev.r, 0xff8a50, 0.4); this.spark(ev.x * U, 0.4, ev.y * U, 0xffb74d, ev.r * U * 2.4, 0.28, 0, 0.2, 0, 0.8);
+        this.ring(ev.x, ev.y, ev.r, 0xff8a50, 0.4); this.explosion(ev.x, ev.y, Math.max(0.5, ev.r * U)); this.shake(0.08, 0.15);
         for (let i = 0; i < 7; i++) this.spark(ev.x * U, 0.2, ev.y * U, 0xffa040, 0.28, 0.55, (Math.random() - 0.5) * 2.2, 1.2 + Math.random() * 1.6, (Math.random() - 0.5) * 2.2, 0.95);
         break;
       }
@@ -377,6 +391,7 @@ export class World3D {
       pAlive.add(p.uid); let o = this.pViews.get(p.uid);
       if (!o) { o = this.makeProjectile(p); this.pViews.set(p.uid, o); this.scene.add(o); }
       o.position.set(p.x * U, p.kind === 'sword' ? 0.85 : 0.9 + Math.sin(Math.min(1, 1) * 3) * 0.0, p.y * U); o.rotation.y = -p.ang; o.rotation.x = now * 6;
+      if (this.fxs.length < 160 && (p.uid + Math.floor(now * 30)) % 2 === 0) this.spark(o.position.x, o.position.y, o.position.z, p.kind === 'fire' ? 0xff9e40 : 0x9fe0ff, p.kind === 'fire' ? 0.55 : 0.32, 0.28, 0, 0, 0, 0.7);
       if (p.kind === 'fire') { o.rotation.set(0, 0, 0); o.scale.setScalar(1 + Math.sin(now * 20) * 0.1); }
     }
     for (const [id, o] of this.pViews) if (!pAlive.has(id)) { this.scene.remove(o); this.pViews.delete(id); }

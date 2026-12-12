@@ -5,10 +5,12 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 export interface ModelEntry { url: string; height?: number; yaw?: number; y?: number; clip?: string }
-export interface Manifest { towers?: Record<string, ModelEntry>; enemies?: Record<string, ModelEntry> }
+export interface MapEntry { url: string; hidePath?: boolean }
+export interface Manifest { towers?: Record<string, ModelEntry>; enemies?: Record<string, ModelEntry>; maps?: Record<string, MapEntry> }
 interface Loaded { scene: THREE.Group; clips: THREE.AnimationClip[]; entry: ModelEntry }
 export interface ModelInstance { group: THREE.Group; update: (dt: number) => void }
 
+const maps = new Map<number, { tex: THREE.Texture; hidePath: boolean }>();
 const pack = { towers: new Map<string, Loaded>(), enemies: new Map<string, Loaded>() };
 
 export async function loadModelPack(timeoutMs = 6000): Promise<number> {
@@ -26,6 +28,8 @@ export async function loadModelPack(timeoutMs = 6000): Promise<number> {
     );
     for (const [id, e] of Object.entries(man.towers ?? {})) add('towers', id, e);
     for (const [id, e] of Object.entries(man.enemies ?? {})) add('enemies', id, e);
+    const tl = new THREE.TextureLoader();
+    for (const [lv, m] of Object.entries(man.maps ?? {})) jobs.push(tl.loadAsync(new URL(m.url, new URL('./models/', document.baseURI)).href).then((t) => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; maps.set(Number(lv), { tex: t, hidePath: m.hidePath ?? true }); n++; }).catch((e) => console.warn(`[models] mapa ${lv}:`, e)));
     await Promise.all(jobs); return n;
   } catch { return 0; }
 }
@@ -42,3 +46,6 @@ export function instantiate(kind: 'towers' | 'enemies', id: string, defaultHeigh
   if (src.clips.length) { mixer = new THREE.AnimationMixer(inner); const clip = src.clips.find((c) => c.name === src.entry.clip) ?? src.clips[0]; mixer.clipAction(clip).play(); }
   return { group: g, update: (dt) => mixer?.update(dt) };
 }
+
+/** Imagem pintada do mapa da fase (vista de cima, cobre o tabuleiro 18×9), se houver no pacote. */
+export const mapImage = (level: number) => maps.get(level) ?? null;
