@@ -1,6 +1,11 @@
 // Renderizador 3D (Three.js) do campo de batalha. A simulação continua 2D/pura (core/sim.ts);
 // aqui convertemos px -> tiles (x, z) e desenhamos modelos estilizados low-poly com luz, sombras e névoa.
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { COLS, ROWS, TILE, TOWERS, ENEMIES, type DmgType, type EnemyId, type TowerId } from './core/data';
 import type { Enemy, Projectile, Sim, SimEvent, Tower } from './core/sim';
 
@@ -129,6 +134,7 @@ export class World3D {
   private scene = new THREE.Scene(); private camera = new THREE.PerspectiveCamera(27, 1, 0.1, 200);
   private area: Area = { x: 0, y: 0, w: 100, h: 100 }; private cssH = 100;
   private tViews = new Map<number, TView>(); private eViews = new Map<number, EView>(); private pViews = new Map<number, THREE.Object3D>();
+  private composer: EffectComposer | null = null; private composerDirty = true; private fxOn = true; private ema = 0.016; private frames = 0;
   private slots: THREE.Mesh[] = []; private fxs: Fx[] = []; private shakeT = 0; private shakeAmp = 0; private time = 0;
   private marker: THREE.Mesh; private range: THREE.Group; private range2: THREE.Mesh; private castRing: THREE.Mesh; private rangeFill: THREE.Mesh; private rangeLine: THREE.Mesh;
   private motes!: THREE.Points; private crystal!: THREE.Group; private portalSwirl!: THREE.Mesh; private mists: THREE.Sprite[] = [];
@@ -138,8 +144,9 @@ export class World3D {
   constructor(host: HTMLElement, private sim: Sim, dpr: number) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
     const q = Math.min(dpr, 2); // 3D em no máx. 2x: equilíbrio nitidez/bateria em iPhones 3x
-    this.renderer.setPixelRatio(q); this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 1.25; this.renderer.setClearColor(0x000000, 0);
+    this.renderer.setPixelRatio(q); this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 1.1; this.renderer.setClearColor(0x000000, 0);
+    { const pm = new THREE.PMREMGenerator(this.renderer); this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; this.scene.environmentIntensity = 0.14; pm.dispose(); } // luz de ambiente (IBL): reflexos em metal/seda/jade
     const cv = this.renderer.domElement; cv.style.position = 'absolute'; cv.style.left = '0'; cv.style.top = '0'; cv.style.pointerEvents = 'none';
     host.insertBefore(cv, host.firstChild);
 
@@ -266,7 +273,7 @@ export class World3D {
 
   // ----- câmera / tela -----
   setSize(w: number, h: number) { this.cssH = h; this.renderer.setSize(w, h, true); }
-  setArea(x: number, y: number, w: number, h: number) { this.area = { x, y, w, h }; this.camera.aspect = w / h; this.fitCamera(); }
+  setArea(x: number, y: number, w: number, h: number) { this.area = { x, y, w, h }; this.composerDirty = true; this.camera.aspect = w / h; this.fitCamera(); }
   private fitCamera() {
     const cam = this.camera, el = (66 * Math.PI) / 180, dir = new THREE.Vector3(0, Math.sin(el), Math.cos(el));
     const corners: THREE.Vector3[] = []; for (const x of [0, COLS]) for (const z of [0, ROWS]) for (const y of [0, 1.7]) corners.push(new THREE.Vector3(x, y, z));
@@ -411,7 +418,17 @@ export class World3D {
     if (this.shakeT > 0) { this.shakeT -= dt; const a = this.shakeAmp * Math.min(1, this.shakeT * 4); this.camera.position.x += (Math.random() - 0.5) * a; this.camera.position.y += (Math.random() - 0.5) * a * 0.6; this.camera.lookAt(this.target); if (this.shakeT <= 0) this.shakeAmp = 0; } else this.camera.lookAt(this.target);
     const a = this.area;
     this.renderer.setScissorTest(true); this.renderer.setViewport(a.x, this.cssH - a.y - a.h, a.w, a.h); this.renderer.setScissor(a.x, this.cssH - a.y - a.h, a.w, a.h);
-    this.renderer.render(this.scene, this.camera);
+    // pós-processamento (bloom) com queda automática se o aparelho não sustentar ~28 fps
+    const force = (window as unknown as { __fxForce?: boolean }).__fxForce;
+    if (this.fxOn && !force && ++this.frames > 90) { this.ema = this.ema * 0.95 + Math.min(dt, 0.2) * 0.05; if (this.frames > 240 && this.ema > 0.036) this.fxOn = false; }
+    if (this.fxOn) {
+      if (!this.composer) {
+        const c = new EffectComposer(this.renderer); c.addPass(new RenderPass(this.scene, this.camera));
+        c.addPass(new UnrealBloomPass(new THREE.Vector2(a.w, a.h), 0.32, 0.45, 1.5)); c.addPass(new OutputPass()); this.composer = c;
+      }
+      if (this.composerDirty) { this.composer.setPixelRatio(this.renderer.getPixelRatio()); this.composer.setSize(a.w, a.h); this.composerDirty = false; }
+      this.composer.render(dt);
+    } else this.renderer.render(this.scene, this.camera);
     this.camera.position.copy(this.baseCam); this.camera.lookAt(this.target); this.camera.updateMatrixWorld();
   }
 
@@ -439,6 +456,6 @@ export class World3D {
   }
 
   dispose() {
-    this.renderer.domElement.remove(); this.renderer.dispose();
+    this.composer?.dispose(); this.renderer.domElement.remove(); this.renderer.dispose();
   }
 }
