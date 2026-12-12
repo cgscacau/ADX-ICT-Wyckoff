@@ -129,7 +129,7 @@ export class World3D {
   private scene = new THREE.Scene(); private camera = new THREE.PerspectiveCamera(27, 1, 0.1, 200);
   private area: Area = { x: 0, y: 0, w: 100, h: 100 }; private cssH = 100;
   private tViews = new Map<number, TView>(); private eViews = new Map<number, EView>(); private pViews = new Map<number, THREE.Object3D>();
-  private fxs: Fx[] = []; private shakeT = 0; private shakeAmp = 0; private time = 0;
+  private slots: THREE.Mesh[] = []; private fxs: Fx[] = []; private shakeT = 0; private shakeAmp = 0; private time = 0;
   private marker: THREE.Mesh; private range: THREE.Group; private range2: THREE.Mesh; private castRing: THREE.Mesh; private rangeFill: THREE.Mesh; private rangeLine: THREE.Mesh;
   private motes!: THREE.Points; private crystal!: THREE.Group; private portalSwirl!: THREE.Mesh; private mists: THREE.Sprite[] = [];
   private ray = new THREE.Raycaster(); private tmp = new THREE.Vector3(); private plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -153,6 +153,20 @@ export class World3D {
     const rim = new THREE.DirectionalLight(th.accent, 0.7); rim.position.set(this.target.x + 8, 6, this.target.z - 10); this.scene.add(rim);
 
     this.buildEnvironment();
+    // espaços de construção: hexágonos com "+" (somem quando ocupados)
+    const slotTex = canvasTex(128, 128, (g) => {
+      g.strokeStyle = 'rgba(255,214,90,0.95)'; g.lineWidth = 6; g.fillStyle = 'rgba(255,214,90,0.14)'; g.beginPath();
+      for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2; g.lineTo(64 + Math.cos(a) * 54, 64 + Math.sin(a) * 54); } g.closePath(); g.fill(); g.stroke();
+      g.fillStyle = 'rgba(255,230,140,0.95)'; g.fillRect(52, 30, 24, 68); g.fillRect(30, 52, 68, 24);
+    });
+    const slotMat = new THREE.MeshBasicMaterial({ map: slotTex, transparent: true, depthWrite: false, opacity: 0.8 });
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+      if (!sim.canBuild(c, r)) continue;
+      let near = false; for (let dc = -1; dc <= 1; dc++) for (let dr = -1; dr <= 1; dr++) if (sim.pathTiles.has(`${c + dc},${r + dr}`)) near = true;
+      if (!near) continue;
+      const m = new THREE.Mesh(geo('plane1', () => new THREE.PlaneGeometry(1, 1)), slotMat); m.rotation.x = -Math.PI / 2; m.scale.set(0.72, 0.72, 1);
+      m.position.set(c + 0.5, 0.05, r + 0.5); m.renderOrder = 2; m.userData.slot = [c, r]; this.scene.add(m); this.slots.push(m);
+    }
 
     const flat = (w: number, c: number, o: number) => { const m = new THREE.Mesh(geo('plane1', () => new THREE.PlaneGeometry(1, 1)), new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthWrite: false })); m.rotation.x = -Math.PI / 2; m.scale.set(w, w, 1); m.renderOrder = 3; m.visible = false; this.scene.add(m); return m; };
     this.marker = flat(0.94, 0x69f0ae, 0.35);
@@ -253,7 +267,7 @@ export class World3D {
   setSize(w: number, h: number) { this.cssH = h; this.renderer.setSize(w, h, true); }
   setArea(x: number, y: number, w: number, h: number) { this.area = { x, y, w, h }; this.camera.aspect = w / h; this.fitCamera(); }
   private fitCamera() {
-    const cam = this.camera, el = (57 * Math.PI) / 180, dir = new THREE.Vector3(0, Math.sin(el), Math.cos(el));
+    const cam = this.camera, el = (66 * Math.PI) / 180, dir = new THREE.Vector3(0, Math.sin(el), Math.cos(el));
     const corners: THREE.Vector3[] = []; for (const x of [0, COLS]) for (const z of [0, ROWS]) for (const y of [0, 1.7]) corners.push(new THREE.Vector3(x, y, z));
     let lo = 6, hi = 90;
     for (let i = 0; i < 34; i++) {
@@ -334,6 +348,8 @@ export class World3D {
   // ----- sincronização + desenho -----
   render(dt: number, view: ViewState) {
     const sim = this.sim, now = (this.time += dt);
+    for (const m of this.slots) { const [c, r] = m.userData.slot as [number, number]; m.visible = sim.canBuild(c, r); }
+    (this.slots[0]?.material as THREE.MeshBasicMaterial | undefined)?.setValues({ opacity: 0.6 + Math.sin(now * 3) * 0.2 });
     // torres
     const alive = new Set<number>();
     for (const t of sim.towers) {
