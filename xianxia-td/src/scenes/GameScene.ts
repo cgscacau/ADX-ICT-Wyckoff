@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { COLS, LEVELS, ROWS, TILE, TOWERS, TOWER_ORDER, type TowerId } from '../core/data';
 import { SPELLS, Sim, type SimEvent, type Tower } from '../core/sim';
 import { drawStar } from '../art';
-import { World3D, type ViewState } from '../render3d';
+import { World3D, renderTowerIcons, type ViewState } from '../render3d';
 import { Save } from '../save';
 import { Sfx } from '../sfx';
 import { FONT, SERIF, makeButton, type Btn } from '../ui/widgets';
@@ -10,7 +10,6 @@ import { DPR, clamp, setupView, viewSize } from '../view';
 
 const WORLD_W = COLS * TILE, WORLD_H = ROWS * TILE;
 void COLS; void ROWS;
-const ROLE: Record<TowerId, string> = { sword: 'Alvo único', thunder: 'Cadeia', lotus: 'Lentidão', cauldron: 'Área', array: 'Aura' };
 const TARGET_LABEL = { first: 'Primeiro', strong: 'Mais forte', weak: 'Mais fraco' } as const;
 const hex = (c: number) => '#' + c.toString(16).padStart(6, '0');
 
@@ -49,6 +48,7 @@ export class GameScene extends Phaser.Scene {
     setupView(this);
     this.sim = new Sim(LEVELS[this.levelIdx]);
     (window as unknown as { __td: unknown }).__td = this; // gancho para testes automatizados
+    if (!this.textures.exists('icon-sword')) { const ic = renderTowerIcons(Math.round(128 * Math.min(2, DPR))); for (const id of TOWER_ORDER) this.textures.addCanvas('icon-' + id, ic[id]); }
     this.w3 = new World3D(this.game.canvas.parentElement as HTMLElement, this.sim, DPR);
     this.gHp = this.add.graphics().setDepth(15); this.gOver = this.add.graphics().setDepth(16);
     this.build();
@@ -67,7 +67,7 @@ export class GameScene extends Phaser.Scene {
     const u = clamp(sh / 600, 1, 1.3), wide = sw / sh > 1.7;
     const hudH = Math.round(52 * u), bh = Math.round(44 * u);
     let ax = 0, ay = hudH, aw = sw, ah = sh - hudH, px: number, py: number, pw: number, ph: number;
-    if (wide) { pw = Math.round(152 * u); ph = sh - hudH; px = sw - pw; py = hudH; aw = sw - pw; }
+    if (wide) { pw = Math.round(172 * u); ph = sh - hudH; px = sw - pw; py = hudH; aw = sw - pw; }
     else { ph = Math.round(86 * u); pw = sw; px = 0; py = sh - ph; ah = sh - hudH - ph; }
     return { sw, sh, wide, u, hudH, bh, ax, ay, aw, ah, px, py, pw, ph };
   }
@@ -124,13 +124,23 @@ export class GameScene extends Phaser.Scene {
       if (L.wide) { const gap = 5; ch = Math.floor((L.ph - 12 - gap * 4) / 5); cw = L.pw - 14; cx = L.px + 7; cyy = L.py + 6 + i * (ch + gap); }
       else { ch = L.ph - 14; cw = clamp(Math.floor((L.sw * 0.64 - 6 * 8) / 5), 104, Math.round(150 * u)); cx = 10 + i * (cw + 8); cyy = L.py + 7; cardsEnd = cx + cw; }
       const c = reg(this.add.container(cx, cyy).setDepth(21)); const bg = this.add.graphics();
-      const gs = Math.round(Math.min(ch * 0.62, 36)), nf = Math.round(clamp(cw / 11, 11, 14) * (L.wide ? 1 : u * 0.95)), cf = Math.round(clamp(ch * 0.27, 14, 18));
-      const glyph = this.add.text(gs * 0.55 + 4, ch / 2, def.glyph, { fontFamily: SERIF, fontSize: `${gs}px`, color: hex(def.color) }).setOrigin(0.5);
-      const tx = gs + 14, nm = def.name.split(' ');
-      const name = this.add.text(tx, 5, nm[0] + '\n' + nm.slice(1).join(' '), { fontFamily: FONT, fontSize: `${nf}px`, color: '#e8e4d6', fontStyle: 'bold', lineSpacing: 0 });
-      const cost = this.add.text(tx, ch - cf - 6, `◆ ${def.levels[0].cost}`, { fontFamily: FONT, fontSize: `${cf}px`, color: '#8ff0ff', fontStyle: 'bold' });
-      c.add([bg, glyph, name, cost]);
-      if (!L.wide) c.add(this.add.text(cw - 6, ch - 15, String(i + 1), { fontFamily: FONT, fontSize: '10px', color: '#6d7b93' }).setOrigin(1, 0));
+      const fitText = (t: Phaser.GameObjects.Text, maxW: number) => { let sz = parseInt(String(t.style.fontSize), 10); while (t.width > maxW && sz > 8) { sz--; t.setFontSize(sz); } return t; };
+      const isz = L.wide ? Math.min(ch - 6, 64) : Math.max(36, ch - 30), ix = L.wide ? 4 : (cw - isz) / 2, iy = L.wide ? (ch - isz) / 2 : 3;
+      const ib = this.add.graphics(); ib.fillStyle(def.color, 0.16); ib.fillRoundedRect(ix, iy, isz, isz, 8); ib.lineStyle(1, def.color, 0.45); ib.strokeRoundedRect(ix, iy, isz, isz, 8);
+      const img = this.add.image(ix + isz / 2, iy + isz / 2, 'icon-' + id).setDisplaySize(isz * 1.12, isz * 1.12);
+      const cf = Math.round(clamp(isz * 0.24, 11, 15));
+      const cost = this.add.text(ix + 4, iy + isz - 3, `◆${def.levels[0].cost}`, { fontFamily: FONT, fontSize: `${cf}px`, color: '#8ff0ff', fontStyle: 'bold', stroke: '#0a0f1a', strokeThickness: 3 }).setOrigin(0, 1);
+      c.add([bg, ib, img, cost]);
+      if (L.wide) {
+        const tx = ix + isz + 8, tw = cw - tx - 4;
+        const nm = this.add.text(tx, 5, def.persona, { fontFamily: FONT, fontSize: '12.5px', color: '#f1ead6', fontStyle: 'bold', wordWrap: { width: tw }, lineSpacing: 0 });
+        const ro = fitText(this.add.text(tx, ch - 5, def.role, { fontFamily: FONT, fontSize: '11px', color: hex(def.color), fontStyle: 'bold' }).setOrigin(0, 1), tw);
+        c.add([nm, ro]);
+      } else {
+        const nm = fitText(this.add.text(cw / 2, iy + isz + 4, def.persona, { fontFamily: FONT, fontSize: '12px', color: '#f1ead6', fontStyle: 'bold' }).setOrigin(0.5, 0), cw - 8);
+        const ro = fitText(this.add.text(cw / 2, ch - 3, def.role, { fontFamily: FONT, fontSize: '10px', color: hex(def.color) }).setOrigin(0.5, 1), cw - 8);
+        c.add([nm, ro]); c.add(this.add.text(cw - 5, 3, String(i + 1), { fontFamily: FONT, fontSize: '10px', color: '#6d7b93' }).setOrigin(1, 0));
+      }
       c.setSize(cw, ch); c.setInteractive(new Phaser.Geom.Rectangle(cw / 2, ch / 2, cw, ch), Phaser.Geom.Rectangle.Contains); // área deslocada: origem implícita 0.5 do Container
       c.on('pointerup', () => { Sfx.init(); this.onCard(id); });
       c.on('pointerover', () => { this.infoType = id; });
@@ -370,7 +380,7 @@ export class GameScene extends Phaser.Scene {
     if (!showTower) {
       const id = this.armed ?? this.infoType; let info = '';
       if (this.castMode) info = 'Tribulação Celestial — toque no campo para invocar um raio devastador em área.';
-      else if (this.armed || (id && !this.infoBanner)) { const d = TOWERS[id!], Lv = d.levels[0]; info = `${d.name} — ${ROLE[id!]}\n${d.kind === 'aura' ? `Bônus +${Math.round(Lv.extra * 100)}% dano` : `Dano ${Lv.dmg} · Alcance ${Lv.range} · ${(1 / Lv.cooldown).toFixed(1)}/s`}\n${d.desc}`; }
+      else if (this.armed || (id && !this.infoBanner)) { const d = TOWERS[id!], Lv = d.levels[0]; info = `${d.persona} · ${d.name}\n${d.role}\n${d.kind === 'aura' ? `Bônus +${Math.round(Lv.extra * 100)}% dano` : `Dano ${Lv.dmg} · Alcance ${Lv.range} · ${(1 / Lv.cooldown).toFixed(1)}/s`}\n${d.desc}`; }
       else if (!this.infoBanner) info = 'Toque num espaço livre e escolha uma torre.\nToque numa torre para melhorá-la ou vendê-la.';
       this.txtInfo.setText(info); this.txtInfo.setVisible(info !== '');
     } else if (this.selTower) {
@@ -384,7 +394,7 @@ export class GameScene extends Phaser.Scene {
         parts.push(`Dano ${stat(Lv.dmg, N?.dmg)}${t.buff > 0 ? ` (+${Math.round(t.buff * 100)}%)` : ''}`, `Alcance ${stat(Lv.range, N?.range, f1)}`, `Vel. ${stat(rate(Lv)!, rate(N), f1)}/s`);
         if (def.kind === 'chain') parts.push(`Saltos ${stat(Lv.extra, N?.extra)}`); else if (def.kind === 'slow') parts.push(`Lentidão ${stat(Math.round(Lv.extra * 100), N && Math.round(N.extra * 100))}%`); else if (def.kind === 'aoe') parts.push(`Raio ${stat(Lv.extra, N?.extra, f1)} tiles`);
       }
-      this.txtTower.setText(L.wide ? `${def.glyph}  ${def.name}\nNível ${t.level + 1}/3\n${parts.join('\n')}` : `${def.glyph}  ${def.name} — Nível ${t.level + 1}/3\n${parts.join(' · ')}`);
+      this.txtTower.setText(L.wide ? `${def.persona}\n${def.name} · Nv ${t.level + 1}/3\n${parts.join('\n')}` : `${def.persona} — ${def.name} · Nível ${t.level + 1}/3\n${parts.join(' · ')}`);
       const uc = s.upgradeCost(t);
       this.btnUp.setText(uc === null ? 'Nível máximo' : `Melhorar  ◆ ${uc}`); this.btnUp.setEnabled(uc !== null && s.money >= uc);
       this.btnSell.setText(`Vender  +${s.sellValue(t)}`); this.btnTarget.setText(`Alvo: ${TARGET_LABEL[t.targeting]}`);

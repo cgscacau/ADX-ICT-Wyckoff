@@ -59,3 +59,8 @@ Atalhos (desktop): `1-5` torres · `N` chamar onda · `F` velocidade · `Q` Trib
 4. Capacitor + iOS: haptics, Game Center, iCloud, **compra única "Jogo completo" (StoreKit 2)** — Mundo 1 grátis.
 5. Arte final (ilustrações/spritesheets), música, localização (PT/EN/ZH).
 6. TestFlight → App Store (ícone, screenshots, política de privacidade).
+
+## v0.4 — Personagens e cartas
+- Torres agora são **personagens** (imortais/divindades): Imortal da Espada, Duque do Trovão, Fada do Lótus Gélido, Sábio da Fornalha, Mestre das Formações (`src/characters.ts`); chefão e jiangshi usam o mesmo humanoide.
+- Cartas de torre com **miniatura 3D**, nome do personagem e função (`renderTowerIcons`).
+- **Pipeline de modelos .glb** (`src/models.ts`): coloque `public/models/manifest.json` + `.glb` para substituir qualquer personagem procedural. Veja `docs/art-brief.md` (especificação, lista de personagens, prompts para IA 3D/encomenda).

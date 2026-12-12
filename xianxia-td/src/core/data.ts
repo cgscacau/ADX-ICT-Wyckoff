@@ -19,6 +19,8 @@ export interface TowerLevel {
 export interface TowerDef {
   id: TowerId;
   name: string;
+  persona: string; // quem é o personagem da torre (imortal/divindade)
+  role: string; // função em 1-2 palavras
   glyph: string;
   color: number;
   kind: 'single' | 'chain' | 'aoe' | 'slow' | 'aura';
@@ -29,8 +31,8 @@ export interface TowerDef {
 
 export const TOWERS: Record<TowerId, TowerDef> = {
   sword: {
-    id: 'sword', name: 'Espada Voadora', glyph: '劍', color: 0x7fd6ff, kind: 'single', dmgType: 'physical',
-    desc: 'Espada de qi que persegue um alvo. Rápida e barata. Fraca contra espectros.',
+    id: 'sword', name: 'Espada Voadora', persona: 'Imortal da Espada', role: 'Alvo único', glyph: '劍', color: 0x7fd6ff, kind: 'single', dmgType: 'physical',
+    desc: 'Imortal da espada (剑仙): comanda espadas de qi que perseguem um alvo. Rápido e barato; fraco contra espectros.',
     levels: [
       { cost: 60, dmg: 12, range: 2.8, cooldown: 0.45, extra: 0 },
       { cost: 70, dmg: 20, range: 3.0, cooldown: 0.40, extra: 0 },
@@ -38,8 +40,8 @@ export const TOWERS: Record<TowerId, TowerDef> = {
     ],
   },
   thunder: {
-    id: 'thunder', name: 'Talismã do Trovão', glyph: '雷', color: 0xffe066, kind: 'chain', dmgType: 'lightning',
-    desc: 'Raio que salta entre inimigos. Ótimo contra hordas e espectros.',
+    id: 'thunder', name: 'Talismã do Trovão', persona: 'Duque do Trovão', role: 'Raio em cadeia', glyph: '雷', color: 0xffe066, kind: 'chain', dmgType: 'lightning',
+    desc: 'Divindade do trovão (雷公): tambores e martelo lançam raios que saltam entre inimigos. Ótimo contra hordas e espectros.',
     levels: [
       { cost: 100, dmg: 20, range: 2.6, cooldown: 1.0, extra: 3 },
       { cost: 120, dmg: 32, range: 2.8, cooldown: 1.0, extra: 4 },
@@ -47,8 +49,8 @@ export const TOWERS: Record<TowerId, TowerDef> = {
     ],
   },
   lotus: {
-    id: 'lotus', name: 'Lótus de Gelo', glyph: '蓮', color: 0xb388ff, kind: 'slow', dmgType: 'ice',
-    desc: 'Pulso gélido que reduz a velocidade de todos no alcance.',
+    id: 'lotus', name: 'Lótus de Gelo', persona: 'Fada do Lótus Gélido', role: 'Lentidão em área', glyph: '蓮', color: 0xb388ff, kind: 'slow', dmgType: 'ice',
+    desc: 'Fada do gelo sobre um lótus: pulso gélido que reduz a velocidade de todos no alcance.',
     levels: [
       { cost: 80, dmg: 4, range: 2.3, cooldown: 1.2, extra: 0.35 },
       { cost: 90, dmg: 8, range: 2.5, cooldown: 1.1, extra: 0.45 },
@@ -56,8 +58,8 @@ export const TOWERS: Record<TowerId, TowerDef> = {
     ],
   },
   cauldron: {
-    id: 'cauldron', name: 'Caldeirão Celestial', glyph: '爐', color: 0xff7043, kind: 'aoe', dmgType: 'fire',
-    desc: 'Lança fogo divino em área. Devastador contra jiangshi.',
+    id: 'cauldron', name: 'Caldeirão Celestial', persona: 'Sábio da Fornalha', role: 'Fogo em área', glyph: '爐', color: 0xff7043, kind: 'aoe', dmgType: 'fire',
+    desc: 'Alquimista imortal: seu caldeirão celeste lança fogo divino em área. Devastador contra jiangshi.',
     levels: [
       { cost: 140, dmg: 38, range: 3.0, cooldown: 1.7, extra: 1.0 },
       { cost: 150, dmg: 62, range: 3.2, cooldown: 1.6, extra: 1.15 },
@@ -65,8 +67,8 @@ export const TOWERS: Record<TowerId, TowerDef> = {
     ],
   },
   array: {
-    id: 'array', name: 'Formação de Qi', glyph: '陣', color: 0x69f0ae, kind: 'aura', dmgType: 'physical',
-    desc: 'Não ataca. Amplifica o dano das torres próximas.',
+    id: 'array', name: 'Formação de Qi', persona: 'Mestre das Formações', role: 'Aura de dano', glyph: '陣', color: 0x69f0ae, kind: 'aura', dmgType: 'physical',
+    desc: 'Sábio em meditação: não ataca, mas sua formação de qi amplifica o dano das torres próximas.',
     levels: [
       { cost: 120, dmg: 0, range: 2.0, cooldown: 1, extra: 0.2 },
       { cost: 100, dmg: 0, range: 2.3, cooldown: 1, extra: 0.3 },
